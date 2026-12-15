@@ -1,0 +1,56 @@
+星露谷画廊 Wiki · 相册版增补说明
+本图文版保留了下方经典阅读器对原装饰插图的署名与许可说明。
+“ZERO”只描述当时的经典版，不涵盖本次另加的人物图与游戏实拍。
+游戏、模组和截图中的内容保留各自权利；此包不声称取得公开授权。配图不是游戏剧情截图，不能证明已自然触发。
+具体图源见站内 media-index.html、各角色相册及图鉴内的模组资料。
+这些素材不因下列装饰素材使用 GPLv3 就自动获得相同许可。请勿直接公开发布。
+
+Album edition addendum: the legacy notice below describes the earlier UI.
+The album edition adds artwork and game imagery separately credited
+in the catalog. No rights to redistribute game or mod content are asserted.
+--------------------------------------------------------------------------
+StardewGallery Wiki (星露谷画廊 Wiki) — Asset Attributions & License Notices
+===========================================================================
+
+1. Unofficial Fan Project Notice
+--------------------------------
+This static site is an unofficial Chinese reference guide for Stardew Valley (v1.6.15).
+Stardew Valley is copyright ConcernedApe. This release contains ZERO ConcernedApe
+character portraits, gift item sprites, or extracted game XNB textures.
+Villager selection cards use original CSS/HTML nameplate crests, and loved gifts
+are presented as plain text.
+
+2. Decorative UI & Scenic Pixel-Art Assets (GNU GPLv3)
+------------------------------------------------------
+Source Project : StardewGallery v2.13.1 (https://github.com/StardewGallery/StardewGallery)
+Copyright      : Copyright (C) 2026 Ayulog
+License        : GNU General Public License v3.0 (GNU GPLv3)
+License Text   : ./LICENSE-StardewGallery-GPLv3.txt (verbatim copy included in this package)
+Warranty       : Provided WITHOUT ANY WARRANTY (see GPLv3 Sections 15-16).
+Usage Basis    : Original custom UI and scenic horizon pixel artwork authored for
+                 StardewGallery; verified free of ConcernedApe game textures.
+                 No additional or separate license grant beyond GNU GPLv3 is claimed
+                 or signed on the copyright holder's behalf. Any public redistribution
+                 or hosting that retains these files must preserve this notice, the
+                 verbatim GPLv3 license text, and comply with GPLv3 terms (unless the
+                 copyright holder separately grants another license).
+
+Included files (11 PNGs):
+- assets/GalleryHome.png (Open leather journal spread artwork (1672x941), 1646301 B, SHA-256: 82c7cbec07f445a1fb986de175b1e38cfbb89068e323f7ae6385517878c73186)
+- assets/GalleryTabIcon-104x80.png (Leather journal brand & favicon icon (104x80), 15800 B, SHA-256: 4abcc05fadade6e0b7d6fb28a17c57562a0c62cec79251d69270dd2788df376e)
+- assets/Scenic-Spring-Day.png (Spring daytime pixel horizon backdrop (96x68), 11743 B, SHA-256: b27a14009cdaec6bf374ed92c1c1352f0b5b781b77d1a51cc48af63327d13635)
+- assets/Scenic-Summer-Day.png (Summer daytime pixel horizon backdrop (96x68), 10889 B, SHA-256: e3004857f979c3fb5c1164e70154b6ebdf479cfe97913bbca88d8b4cc94ae6fd)
+- assets/Scenic-Fall-Day.png (Fall daytime pixel horizon backdrop (96x68), 10998 B, SHA-256: 7f015eb1d22fd3d8e2175e941429c1b2675271d625ea5bdda4a158f1a88da735)
+- assets/Scenic-Winter-Day.png (Winter daytime pixel horizon backdrop (96x68), 12468 B, SHA-256: 9788bac81e43b4c15eda902940acf893579ddc7cd7879c7c4c2df81d212bdea8)
+- assets/UiBadges.png (UI heart/ring/star pixel badge sprite sheet, 11790 B, SHA-256: 4a2936c57127f6f533bc7115ccf44358ce7b98e4f1b188b1bb9414b4794b39c2)
+- assets/UiCardFrame.png (Wooden scenic window 9-slice frame, 19534 B, SHA-256: 8830aea92d537358bad73af0abfe684c7725be438d504c9e4e0eec539c92a1f9)
+- assets/UiRibbons.png (Three leather-journal ribbon bookmarks sprite sheet, 69896 B, SHA-256: ad9fc42735b9dd6f0c46882804f6b6821db0c2f08dd7c5721aead3613ae6c6bc)
+- assets/UiTabPlaques.png (Bookmark nameplate plaque sprite sheet, 11166 B, SHA-256: 41b0df633b9ceb66819eacca4ba1c119ec987b485f57c52cc93c00aab1dcdcfe)
+- assets/UiTitlePlaque.png (Card stage title plaque, 7366 B, SHA-256: a4383d347957914745d8d58f3ee5d126a31435d0f1ae3a9de3bb85cc198039cf)
+
+3. Project-Original Vector Artwork
+----------------------------------
+- assets/valley.svg : Original Stardew-inspired dusk/night valley sky SVG authored for
+  stardewgallery-wiki (SHA-256: b19241a65895a21650772f998495c0ac1fc07c3cff5998c1b1d8718cd6586da1).
+- Inline 16x16 SVG pictograms embedded in HTML pages : Original pixel-grid vector icons
+  authored directly for stardewgallery-wiki.
