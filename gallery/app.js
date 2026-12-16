@@ -1,910 +1,1714 @@
-/* Offline, URL-only navigation. No network requests, no save access, no patch execution. */
-(function(){
-'use strict';
-const data=window.SGW_CATALOG;
-if(!data)return;
-const searchEngine=(window.SGWSearch&&window.SGW_SEARCH_INDEX)?window.SGWSearch.createEngine(window.SGW_SEARCH_INDEX):null;
-const by=id=>document.getElementById(id);
-const A=x=>Array.isArray(x)?x:[];
-const text=x=>x==null?'':typeof x==='object'?JSON.stringify(x):String(x);
-const uniq=items=>Array.from(new Set(items.filter(Boolean)));
-const pid=r=>r.mod+':'+r.id;
-const ref=(k,m)=>k.includes(':')?k:m+':'+k;
-const arrMap=(rows,fn)=>new Map(rows.map(x=>[fn(x),x]));
-const mods=arrMap(data.mods,m=>m.id),people=arrMap(data.characters,pid),entries=arrMap(data.events,pid);
-const kindNames={base:'本体',core:'大型拓展',story:'剧情与玩法',npc:'独立角色'};
-const eventKinds={event:'剧情',guide:'攻略',mail:'来信',order:'订单',marker:'进度与改动',unlock:'解锁',route:'路线'};
-const status={catalog:'资料索引',unresolved:'待核实',source:'资料已核对',installed:'已安装记录',loaded:'载入记录',verified:'已有核验记录'};
-const operations={set:'写入',delete:'删除',load:'载入整表',text:'修改文字',fields:'修改字段',unknown:'方式未定'};
-const cols={people:'角色',stories:'剧情',compare:'多来源',mods:'模组'};
-const short=id=>({vanilla:'本体',sve:'SVE',rsv:'里村',es:'东斯卡普',sunberry:'阳莓村'})[id]||mods.get(id)?.name||id;
-const glyph=Object.fromEntries(('Abigail:gem Alex:ball Elliott:quill Emily:cloth Haley:sun Harvey:cross Leah:palette Maru:gear Penny:book Sam:note Sebastian:moon Shane:chick Caroline:tea Clint:hammer Demetrius:flask Dwarf:gem Evelyn:flower George:fall Gus:pan Jas:spring Jodi:basket Kent:mail Krobus:candle Leo:summer Lewis:crown Linus:tent Marnie:chick Pam:bus Pierre:bag Robin:house Sandy:pot Vincent:bubble Willy:fish Wizard:hat Bear:fruit Birdie:shell Bouncer:ticket Gil:star Governor:crown Grandpa:candle Gunther:book Henchman:map Marlon:hammer MisterQi:key Morris:shop OldMariner:boat Welwick:moon ProfessorSnail:lens IslandTrader:shell DesertTrader:pot TravelingCart:bus Sophia:fruit Claire:ticket Olivia:pan Victor:gear Lance:star Scarlett:flower Andy:fruit Susan:house Apples:fruit Peaches:fruit Martin:shop Morgan:hat Alesia:hammer Isaac:hammer Camilla:hat HighlandsDwarf:gem SVE-Adventure:map SVE-Valley:house SVE-Aurora:fruit SVE-Orders:mail').split(' ').map(x=>x.split(':')));
-const motifs=['spring','summer','fall','winter','house','star','gem','palette','cloth','sun','book','moon','note','chick','tea','flower','basket','fish','tent','shell','candle','map','mushroom','boat'];
-const PAGE=24,routeFields=['person','event','group','mod'];
-const canonical=c=>c.baseId && people.has(ref(c.baseId,'vanilla'))?ref(c.baseId,'vanilla'):pid(c);
-const norm=s=>s.toLowerCase().normalize('NFKC');
-const assets=s=>s.trim().replaceAll('\\','/').replace(/\/+/g,'/').replace(/^\/|\/$/g,'').toLowerCase();
-const groupKey=v=>assets(v.asset)+'|'+v.rawId;
-const normalizedKey=k=>k.split('/').map(v=>v.trim().replace(/\s+/g,' ')).join('/');
-const listOf=(items,sep=' · ')=>uniq(items).join(sep);
-const hearts=['零','一','二','三','四','五','六','七','八','九','十','十一','十二','十三','十四'];
-function idx(...a){return norm(a.flat(Infinity).map(text).join(' ')).replace(/([零一二三四五六七八九十]+)心/g,(s,n)=>hearts.includes(n)?hearts.indexOf(n)+'心':s).replace(/(\d+)\s*(?:颗)?(?:心|♥)/g,'$1心');}
-function match(h,q){
-  return !q||q.split(/\s+/).every(t=>/^\d+心$/.test(t)?new RegExp('(?:^|[^0-9])'+t).test(h):h.includes(t));
-}
-const modIndex=new Map(data.mods.map(m=>[m.id,idx(m.id,m.name,m.title,short(m.id),m.aliases,m.uniqueIds,m.nexus,kindNames[m.kind])]));
-const personIndex=new Map(data.characters.map(c=>[pid(c),idx(c.id,c.name,c.english,c.aliases,c.home,c.birthday,c.section)]));
-const eventIndex=new Map(),eventByRaw=new Map(),heartIndex=new Map();
-const mediaIndex=new Map();
-for(const m of A(data.media)){
-  const k=m.mod+':'+m.eventId;
-  if(!mediaIndex.has(k))mediaIndex.set(k,[]);
-  mediaIndex.get(k).push(m);
-}
-const mediaRows=e=>mediaIndex.get(pid(e))||[];
-const activePhotos=(e,stepId='')=>mediaRows(e).filter(m=>m.type==='image'&&exactProfile(m.profile)&&(!stepId||m.stepId===stepId));
-for(const e of data.events){
-  // A reference to an earlier heart choice is not this scene's heart threshold.
-  const titleHearts=idx(e.title).match(/\d+心/g);
-  const fallbackHearts=idx(e.variants.map(v=>A(v.facts).filter(t=>/好感|心数/.test(t)))).match(/\d+心/g);
-  heartIndex.set(pid(e),titleHearts||fallbackHearts||idx(e.when).match(/\d+心/g)||[]);
-  eventIndex.set(pid(e),idx(e.id,e.title,e.aliases,e.when,e.action,e.tags,eventKinds[e.kind],modIndex.get(e.mod),A(e.people).map(k=>personIndex.get(ref(k,e.mod))),
-    e.variants.map(v=>[v.place,v.asset,v.rawId,v.facts])));
-  for(const v of e.variants){
-    const k=e.mod+':'+v.rawId;
-    if(!eventByRaw.has(k))eventByRaw.set(k,new Set());
-    eventByRaw.get(k).add(pid(e));
+/* Offline, URL-only single-core navigation & local save XML diagnostic inspector.
+ * Stage-aware: window.SGW_STAGE = 1 (text-only), 2 (photo+text), 3 (video+photo+text).
+ */
+(function() {
+  "use strict";
+
+  const STAGE = Number(window.SGW_STAGE || 1);
+  const DATA = window.SGW_CATALOG;
+  if (!DATA || !Array.isArray(DATA.mods)) return;
+
+  const searchEngine = (window.SGWSearch && window.SGW_SEARCH_INDEX)
+    ? window.SGWSearch.createEngine(window.SGW_SEARCH_INDEX)
+    : null;
+
+  const byId = (id) => document.getElementById(id);
+  const esc = (s) => String(s == null ? "" : s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+
+  const pid = (r) => r.mod + ":" + r.id;
+
+  const modsById = {};
+  DATA.mods.forEach((m) => { modsById[m.id] = m; });
+
+  const charsByPid = {};
+  DATA.characters.forEach((c) => { charsByPid[pid(c)] = c; });
+
+  const eventsByPid = {};
+  DATA.events.forEach((e) => { eventsByPid[pid(e)] = e; });
+
+  const portraits = (DATA.visuals && DATA.visuals.portraits) || {};
+  const mediaByEvent = {};
+  (DATA.media || []).forEach((m) => {
+    const k = m.mod + ":" + m.eventId;
+    (mediaByEvent[k] = mediaByEvent[k] || []).push(m);
+  });
+
+  function canonicalChar(c) {
+    if (!c) return null;
+    if (c.mod === "jasper" && c.id === "Jasper" && charsByPid["es:Jasper"]) {
+      return charsByPid["es:Jasper"];
+    }
+    if (c.baseId) {
+      const target = c.baseId.includes(":") ? c.baseId : "vanilla:" + c.baseId;
+      if (charsByPid[target]) return charsByPid[target];
+    }
+    return c;
   }
-}
-function node(tag,cls,...kids){
-  const o=document.createElement(tag);
-  if(cls)o.className=cls;
-  for(const n of kids.flat(Infinity))if(n!=null&&n!==false&&n!==0&&n!=='')o.append(n instanceof Node?n:text(n));
-  return o;
-}
-const div=(c,...k)=>node('div',c,...k),span=(c,...k)=>node('span',c,...k),p=(s,cls='')=>s&&node('p',cls,s);
-const fold=(label,...content)=>node('details','fold',node('summary','',label),...content);
-const label=(t,v)=>v&&p(t+'：'+text(v));
-const add=(root,...nodes)=>nodes.flat().filter(Boolean).forEach(n=>root.append(n));
-function button(label,fn,cls='',attrs={}){
-  const b=node('button',cls,label);b.type='button';b.addEventListener('click',fn);
-  for(const [k,v] of Object.entries(attrs))b.setAttribute(k,v);
-  return b;
-}
-function icon(id){
-  const ns='http://www.w3.org/2000/svg',o=document.createElementNS(ns,'svg'),u=document.createElementNS(ns,'use');
-  o.setAttribute('class','pixel');o.setAttribute('viewBox','0 0 16 16');o.setAttribute('aria-hidden','true');
-  u.setAttribute('href','#i-'+id);o.append(u);return o;
-}
-function visual(bucket,r,stepId=''){
-  const photo=bucket==='covers'&&activePhotos(r,stepId)[0];
-  const item=photo?{kind:'scene',src:photo.src,credit:photo.caption,alt:photo.alt}:data.visuals?.[bucket]?.[pid(r)];
-  if(!item)return null;
-  const img=node('img','art-'+item.kind);
-  img.alt=item.alt;img.title=item.credit;img.loading='lazy';img.decoding='async';img.src=item.src;
-  return img;
-}
-function savePortalReturn(roleKey){
-  try{
-    sessionStorage.setItem('sgw-portal-return',JSON.stringify({
-      mods:data.mods.map(m=>m.id).filter(k=>state.s.has(k)).join(','),
-      hash:location.hash||('#mods='+data.mods.map(m=>m.id).filter(k=>state.s.has(k)).join(',')),
-      role:roleKey||''
-    }));
-  }catch(_){}
-}
-function albumHref(c,entry,stepId=''){
-  const u=new URLSearchParams({mods:data.mods.map(m=>m.id).filter(k=>state.s.has(k)).join(',')});
-  if(entry)u.set('at',pid(entry));
-  if(entry&&stepId)u.set('step',stepId);
-  if(!entry&&c?.album){
-    if(state.from)u.set('pf',state.from);
-    if(state.q)u.set('pq',state.q);
-    if(state.page>1)u.set('pp',String(state.page));
-  }
-  return (c?.album||'albums/index.html')+'#'+u;
-}
-function albumLink(c,label,entry){
-  if(!c?.album)return null;
-  const a=node('a','open-album',label||'打开相册');
-  a.href=albumHref(c,entry);a.setAttribute('aria-label',a.textContent+' · '+c.name+' · '+short(c.mod));
-  return a;
-}
-function historyLink(e){
-  const no=data.historyLinks?.[pid(e)];
-  if(!Number.isSafeInteger(no)||no<1)return null;
-  const a=node('a','history-ref','参考历史实拍（含剧透 · 组合未核实） ›');
-  a.href='media-index.html#photo-'+no;
-  return a;
-}
-function eventCover(e,stepId=''){
-  const img=visual('covers',e,stepId);
-  if(!img)return null;
-  const a=node('a','',img);a.href=img.src;a.target='_blank';a.rel='noopener';
-  a.setAttribute('aria-label','查看完整封面：'+img.alt);
-  if(img.classList.contains('art-scene')){
-    const frames=activePhotos(e,stepId);
-    const caption=node('strong','',img.title);
-    caption.setAttribute('aria-live','polite');
-    const labels=frames.map((row,n)=>{
-      const v=e.variants.find(v=>v.id===row.variantId);
-      const step=A(e.steps).find(s=>s.id===row.stepId);
-      const time=A(v?.facts).find(t=>/^时间 +[0-9]/.test(t))?.replace(/^时间 +/,'');
-      return listOf([step?.label,time||v?.label])||('第 '+(n+1)+' 张');
+
+  function defaultAllMods() {
+    const set = new Set(["vanilla"]);
+    DATA.mods.forEach((m) => {
+      if (!m.supersededBy && !m.optInOnly) set.add(m.id);
     });
-    const choose=n=>{
-      const row=frames[n];
-      img.alt=row.alt;img.title=caption.textContent=row.caption;
-      img.src=a.href=row.src;a.setAttribute('aria-label','查看原图：'+row.alt);
-      tabs.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===n)));
-    };
-    const tabs=frames.map((row,n)=>button(labels.filter(x=>x===labels[n]).length>1?labels[n]+' · '+(n+1):labels[n],
-      ()=>choose(n),'pill scene-tab',{'aria-pressed':String(n===0),title:row.caption}));
-    const picker=frames.length>1?div('toolbar scene-tabs',tabs):null;
-    const requested=new URLSearchParams(location.hash.slice(1)).get('frame');
-    const match=requested?frames.findIndex(t=>t.src.split('/').pop()===requested):-1;
-    if(match>0)choose(match);
-    if(picker){picker.setAttribute('role','group');picker.setAttribute('aria-label','切换场景照片')}
-    return div('event-cover scene-cover',picker,a,div('',caption,p('点击图片查看原图','fine')));
+    return set;
   }
-  return div('event-cover',a,div('',node('strong','','资料插画 · 非实拍'),p(img.title,'fine')));
-}
-function crest(c){
-  let n=0;for(const a of c.id)n=(n*31+a.charCodeAt(0))>>>0;
-  const name=Object.hasOwn(glyph,c.id)?glyph[c.id]:motifs[n%motifs.length];
-  return span('crest c'+(n%8),visual('portraits',c)||icon(name));
-}
-function link(href,label='资料出处',cls=''){
-  if(!href||typeof href!=='string')return null;
-  const local=/^(?:vanilla|sve)\/(?:characters|events)\/[\w-]+\/index\.html$/.test(href);
-  if(!local&&!/^https:\/\/[^\s<>\\"]+$/i.test(href))return null;
-  const a=node('a',cls,label+(local?' →':' ↗'));a.href=href;
-  if(!local){a.target='_blank';a.rel='noopener noreferrer'}
-  return a;
-}
-const labelList=a=>A(a).length?node('ul','',a.map(k=>node('li','',text(k)))):null;
-function addPack(set,id){
-  if(!mods.has(id)||set.has(id))return;
-  set.add(id);for(const k of A(mods.get(id).requires))addPack(set,k);
-}
-function without(set,id){
-  set.delete(id);
-  let loop=true;
-  while(loop){
-    loop=false;
-    for(const k of set)if(A(mods.get(k).requires).some(m=>!set.has(m))){set.delete(k);loop=true}
+
+  const KIND_NAMES = {
+    base: "星露谷本体",
+    core: "大型世界扩展",
+    story: "剧情与任务扩展",
+    npc: "独立角色模组"
+  };
+
+  const state = {
+    theme: "light",
+    selectedMods: defaultAllMods(),
+    tab: "people",          // 'people' | 'stories' | 'compare' | 'mods'
+    limitMod: "",
+    fromParam: "",
+    query: "",
+    modSearch: "",
+    activeCharKey: "",
+    focusEventKey: "",
+    focusStep: "",
+    charStreamFilter: "all",// 'all' | 'heart' | 'mail' | 'media'
+    storiesOnlyMedia: false,
+    scenicSeason: "spring",
+    scenicTod: "day",
+    saveOpen: false,
+    saveFilter: "all",      // 'all' | 'ready' | 'gap' | 'seen'
+    saveProfile: null,
+    seenIds: new Set(),
+    blurIds: new Set(),
+    mediaIdx: {},
+    crispLock: false,
+    isComposing: false
+  };
+
+  try {
+    const savedTheme = localStorage.getItem("sgw_theme_v1");
+    if (savedTheme === "dark" || savedTheme === "light") state.theme = savedTheme;
+    const savedSeen = localStorage.getItem("sgw_seen_ids_v1");
+    if (savedSeen) JSON.parse(savedSeen).forEach((x) => state.seenIds.add(String(x)));
+  } catch (e) {}
+
+  function persistSeen() {
+    try {
+      localStorage.setItem("sgw_seen_ids_v1", JSON.stringify(Array.from(state.seenIds)));
+    } catch (e) {}
   }
-}
-function conflict(a,b){
-  return a!==b&&(mods.get(a)?.supersededBy===b||A(mods.get(a)?.conflicts).includes(b)||mods.get(b)?.supersededBy===a||A(mods.get(b)?.conflicts).includes(a));
-}
-function select(ids){
-  const s=new Set(['vanilla']);
-  for(const k of ids)addPack(s,k);
-  for(const k of s)if(s.has(mods.get(k).supersededBy))without(s,k);
-  for(const a of s)for(const b of s)if(s.has(a)&&conflict(a,b))without(s,b);
-  return s;
-}
-const all=select(data.mods.filter(m=>!m.supersededBy&&!m.optInOnly).map(m=>m.id));
-const installed=select(data.mods.filter(m=>m.installedVersion&&!m.supersededBy&&!m.optInOnly&&m.status==='installed').map(m=>m.id));
-const installedReady=installed.size>1&&Array.from(installed).every(k=>k==='vanilla'||mods.get(k).installedVersion);
-const presets=[['本体','鹈鹕镇',select([])],['本体＋SVE','星露谷扩展',select(['sve'])],['本体＋里村','里奇赛德村',select(['rsv'])],['本体＋全部','资料合集，非安装清单',all]];
-const same=(a,b)=>a.size===b.size&&Array.from(a).every(i=>b.has(i));
-const small=matchMedia('(max-width:880px)');
-by('packs').open=!small.matches;
-small.addEventListener('change',ev=>by('packs').open=!ev.matches);
-let state,view,message='';
-function getState(){
-  const u=new URLSearchParams(location.hash.slice(1));
-  const wanted=u.has('mods')?u.get('mods').split(','):Array.from(all);
-  const s=select(wanted);
-  const tab=Object.hasOwn(cols,u.get('t'))?u.get('t'):'people';
-  const from=u.get('from')||'';
-  const chosen=routeFields.find(x=>u.has(x));
-  return {s,tab,from:s.has(from)||from==='@npc'||from==='@story'||from==='@core'?from:'',q:(u.get('q')||'').slice(0,180),page:Math.max(1,parseInt(u.get('p'),10)||1),which:chosen||'',key:chosen?u.get(chosen):'',step:chosen==='event'?(u.get('step')||''):''};
-}
-function apply(patch,options={}){
-  const next={...state,...patch};
-  if(next.which!=='event')next.step='';
-  const u=new URLSearchParams();
-  u.set('mods',data.mods.map(m=>m.id).filter(k=>next.s.has(k)).join(','));
-  u.set('t',next.tab);
-  if(next.q)u.set('q',next.q);
-  if(next.from)u.set('from',next.from);
-  if(next.page>1)u.set('p',next.page);
-  if(next.which)u.set(next.which,next.key);
-  if(next.which==='event'&&next.step)u.set('step',next.step);
-  const target='#'+u.toString();
-  if(target!==location.hash){
-    const prev=next.which&&state.which&&!options.replace?state.which:'';
-    try{history[options.replace?'replaceState':'pushState']({galleryFrom:prev},'',target)}
-    catch(_){location.hash=target;return}
+
+  function addWithDeps(set, modId) {
+    const m = modsById[modId];
+    if (!m) return;
+    if (!set.has(modId)) {
+      set.add(modId);
+      (m.requires || []).forEach((req) => addWithDeps(set, req));
+    }
+    (m.conflicts || []).forEach((conf) => removeWithDependents(set, conf));
+    if (m.supersededBy && set.has(m.supersededBy)) {
+      removeWithDependents(set, m.supersededBy);
+    }
+    DATA.mods.forEach((other) => {
+      if (other.supersededBy === modId && set.has(other.id)) {
+        removeWithDependents(set, other.id);
+      }
+    });
   }
-  render(options);
-}
-const show=(which,key,step='')=>apply({which,key,step:which==='event'?step:''},{focus:true});
-const back=()=>history.state?.galleryFrom?history.back():apply({which:'',key:'',step:''},{focus:true});
-const listPage=(tab,from=state.from)=>apply({tab,from,which:'',page:1,key:'',step:''},{focus:true});
-function switchPacks(s,note=''){
-  message=note;
-  const added=Array.from(s).filter(id=>id!=='vanilla');
-  let tab=state.tab;
-  if(added.length===1&&!data.events.some(e=>e.mod===added[0])&&!data.characters.some(e=>e.mod===added[0]))tab='mods';
-  if(s.size===1&&tab==='compare')tab='people';
-  apply({s,which:'',key:'',page:1,from:'',tab,q:''},{packs:true});
-}
-function toggle(id,checked){
-  const next=new Set(state.s);let note='';
-  if(checked){
-    const incoming=select([id]);
-    const old=Array.from(next).filter(k=>Array.from(incoming).some(a=>conflict(a,k)));
-    if(old.length){
-      if(old.every(k=>incoming.has(mods.get(k).supersededBy))){
-        old.forEach(k=>without(next,k));
-        note='已选择当前宿主，移除了被替代的旧包：'+old.map(short).join('、')+'。';
-      }else{
-        message='无法同时选择 '+short(id)+' 和 '+old.map(short).join('、')+'。如需对照旧包，请先取消当前宿主。';
-        const input=by('pick-'+id);if(input)input.checked=false;
-        by('notice').textContent=message;by('notice').hidden=false;by('pickernote').textContent=message;by('pickernote').hidden=false;by('announce').textContent=message;
-        return;
+
+  function removeWithDependents(set, modId) {
+    if (modId === "vanilla" || !set.has(modId)) return;
+    set.delete(modId);
+    DATA.mods.forEach((m) => {
+      if (set.has(m.id) && (m.requires || []).includes(modId)) {
+        removeWithDependents(set, m.id);
+      }
+    });
+  }
+
+  function invertSelectedMods() {
+    const pool = Array.from(defaultAllMods()).filter((id) => id !== "vanilla");
+    const prev = state.selectedMods;
+    const desired = pool.filter((id) => !prev.has(id));
+    const next = new Set(["vanilla"]);
+    desired.forEach((id) => {
+      const m = modsById[id];
+      if (!m) return;
+      // Do not pull back a parent dependency that was explicitly inverted OFF
+      const reqBlocked = (m.requires || []).some((r) => r !== "vanilla" && prev.has(r));
+      if (!reqBlocked) addWithDeps(next, id);
+    });
+    state.selectedMods = next;
+    if (state.limitMod && state.limitMod !== "__npc__" && !state.selectedMods.has(state.limitMod)) {
+      state.limitMod = "";
+    }
+    state.fromParam = "";
+  }
+
+  function sameSet(a, b) {
+    if (a.size !== b.size) return false;
+    for (const x of a) if (!b.has(x)) return false;
+    return true;
+  }
+
+  function eventActive(ev) {
+    if (!state.selectedMods.has(ev.mod)) return false;
+    if (ev.requires && ev.requires.some((r) => !state.selectedMods.has(r))) return false;
+    const lim = state.limitMod || state.fromParam;
+    if (lim && lim !== "__npc__" && lim !== "@npc") {
+      if (ev.mod !== lim) return false;
+    } else if (lim === "__npc__" || lim === "@npc") {
+      const m = modsById[ev.mod];
+      if (!m || m.kind !== "npc") return false;
+    }
+    return true;
+  }
+
+  function matchingMedia(ev, stepFilter) {
+    if (STAGE < 2) return [];
+    const list = mediaByEvent[pid(ev)] || [];
+    return list.filter((m) => {
+      if (m.type !== "image" && STAGE < 3) return false;
+      if (stepFilter && m.stepId && m.stepId !== stepFilter) return false;
+      if (stepFilter && !m.stepId && (ev.steps || []).length > 0) return false;
+      const prof = (m.profile || []).map((p) => p.mod);
+      return prof.every((id) => state.selectedMods.has(id));
+    });
+  }
+
+  function getCharacterHeroPhoto(canonKey) {
+    if (STAGE < 2) return null;
+    const pp = window.SGW_PEOPLE_PHOTOS;
+    if (!pp) return null;
+    const profileActive = (prof) => Array.isArray(prof) && prof.every((x) => state.selectedMods.has(x.mod));
+
+    const photoKey = (pp.photos && pp.photos[canonKey])
+      ? canonKey
+      : (pp.aliases && pp.aliases[canonKey]);
+    if (photoKey && pp.photos && pp.photos[photoKey]) {
+      const pic = pp.photos[photoKey];
+      if (profileActive(pic.profile)) {
+        const isDaily = !pic.eventKey;
+        return {
+          src: pic.src,
+          alt: pic.alt || "",
+          caption: pic.caption || "",
+          tag: isDaily ? "日常实景" : "游戏内实拍",
+          sourceLabel: pic.sourceLabel || ""
+        };
       }
     }
-    if(mods.get(id).optInOnly)note+='手动加入 alpha 资料，不会更改游戏。';
-    for(const k of incoming)next.add(k);
-    const added=Array.from(incoming).filter(k=>k!==id&&!state.s.has(k));
-    if(added.length)note+='已一并加入：'+added.map(short).join('、')+'。';
-  }else{
-    without(next,id);
-    const dropped=Array.from(state.s).filter(k=>!next.has(k)&&k!==id);
-    if(dropped.length)note='已一并移除依赖它的模组：'+dropped.map(short).join('、')+'。';
-  }
-  switchPacks(next,note);
-  const input=by('pick-'+id);if(input&&by('packs').open)input.focus({preventScroll:true});
-}
-function renderPicker(){
-  const list=by('checklist'),scroll=list.scrollTop,query=idx(by('findmod').value.trim());
-  list.replaceChildren();
-  for(const [k,kind] of Object.entries(kindNames)){
-    const matching=data.mods.filter(m=>m.kind===k&&match(modIndex.get(m.id),query));
-    if(!matching.length)continue;
-    list.append(node('h3','',kind,span('',matching.filter(m=>state.s.has(m.id)).length+' / '+matching.length)));
-    for(const m of matching){
-      const input=node('input');input.type='checkbox';input.checked=state.s.has(m.id);input.disabled=m.id==='vanilla';input.id='pick-'+m.id;
-      input.addEventListener('change',()=>toggle(m.id,input.checked));
-      const attach=m.optInOnly?'alpha 测试版 · 须手动选择':m.supersededBy?'旧包 · 已并入'+short(m.supersededBy):A(m.requires).length?'需要 '+m.requires.map(short).join('、'):m.kind==='npc'?'独立角色包':'';
-      const note=m.status==='unresolved'?'资料待核实':!data.events.some(e=>e.mod===m.id)?'暂无剧情条目':'';
-      const meta=listOf([attach,note]);
-      const label=node('label',input.checked?'sel':'',input,span('',m.name,meta&&node('small','',meta)));
-      add(list,div('modrow',label,button(icon('book'),()=>{by('packs').open=!small.matches;show('mod',m.id)},'',{'aria-label':m.name+' · 查看资料',title:'查看资料'})));
-    }
-  }
-  if(!list.childElementCount)list.append(p('没有匹配的模组。','fine'));
-  list.scrollTop=scroll;
-}
-function pair(a,b){
-  const ak=a.fullKey||'',bk=b.fullKey||'',x=normalizedKey(ak||a.normalizedKey||''),y=normalizedKey(bk||b.normalizedKey||'');
-  const ops=new Set([a.op,b.op]);
-  if(ops.has('load'))return '整表载入，需核对补丁顺序';
-  if(a.dynamic||b.dynamic||/[{][{]|[}][}]/.test(x+y+a.asset+b.asset))return '动态条件，需解析配置';
-  if(!x||!y)return '仅地点与编号一致';
-  if(x!==y)return '触发条件不同，可能并存';
-  if(!ak||!bk||ak!==bk)return '条件相近，未证实原始键相同';
-  if(ops.has('delete'))return '完整键相同，有删除操作';
-  if(ops.has('fields')||ops.has('text'))return '完整键相同，有局部修改';
-  if(a.op==='set'&&b.op==='set')return '完整键相同，可能覆盖';
-  return '完整键相同，操作待核';
-}
-function derive(){
-  const included=m=>state.s.has(m);
-  const projects=data.mods.filter(m=>included(m.id));
-  const evs=data.events.filter(e=>included(e.mod)&&A(e.requires).every(included));
-  const active=new Set(evs.map(pid)),profiles=new Map(),groups=new Map();
-  const stats=new Map(projects.map(m=>[m.id,{ent:0,keys:0,npcs:0,routes:0,sum:0}]));
-  for(const c of data.characters)if(included(c.mod)){
-    const id=canonical(c);
-    if(!profiles.has(id))profiles.set(id,{id,c,profiles:[],packs:new Set(),evs:[]});
-    const r=profiles.get(id);r.profiles.push(c);r.packs.add(c.mod);
-    c.isRoute?stats.get(c.mod).routes++:stats.get(c.mod).npcs++;
-  }
-  let placements=0;
-  for(const e of evs){
-    const stat=stats.get(e.mod);
-    stat.ent++;stat.keys+=e.variants.length;placements+=e.variants.length;
-    if(e.summary)stat.sum++;
-    const seen=new Set();
-    for(const key of A(e.people)){
-      const target=people.get(ref(key,e.mod));
-      if(!target)continue;
-      const r=profiles.get(canonical(target));
-      if(!r||seen.has(r.id))continue;
-      r.evs.push(e);r.packs.add(e.mod);seen.add(r.id);
-    }
-    for(const v of e.variants){
-      const id=groupKey(v);
-      if(!groups.has(id))groups.set(id,{id,asset:v.asset,rawId:v.rawId,rows:[],packs:new Set()});
-      const g=groups.get(id);g.packs.add(e.mod);g.rows.push({v,e});
-    }
-  }
-  for(const [k,g] of groups){
-    if(g.packs.size<2){groups.delete(k);continue}
-    g.labels=new Set();
-    for(let i=0;i<g.rows.length;i++)for(let j=i+1;j<g.rows.length;j++)if(g.rows[i].e.mod!==g.rows[j].e.mod)g.labels.add(pair(g.rows[i].v,g.rows[j].v));
-    g.titles=listOf(g.rows.map(r=>r.e.title),' ／ ');
-    g.search=g.rows.map(r=>eventIndex.get(pid(r.e))).join(' ');
-  }
-  const list=Array.from(profiles.values());
-  for(const r of list)r.search=r.profiles.map(c=>personIndex.get(pid(c))).concat(Array.from(r.packs).map(id=>modIndex.get(id))).join(' ');
-  return {projects,evs,profiles,active,groups,stats,placements,list};
-}
-const inSource=id=>!state.from||state.from===id||state.from==='@'+mods.get(id)?.kind;
-const sourceMatch=packs=>!state.from||Array.from(packs).some(inSource);
-const scopeLabels={'@core':'大型拓展','@npc':'独立角色','@story':'剧情与玩法'};
-function filtered(){
-  if(view.lastFrom===state.from&&view.lastQuery===state.q&&view.lastList)return view.lastList;
-  const rawQ=state.q.trim();
-  const q=idx(rawQ);
-  let persons,stories,cmp,project;
-  view.stepByEvent=new Map();
-  if(rawQ&&searchEngine){
-    const sRes=searchEngine.query(rawQ,{activeMods:state.s,fromFilter:state.from,limit:3000});
-    view.stepByEvent=sRes.stepByEvent;
-    const rankOrder=new Map();
-    sRes.hits.forEach((h,i)=>{if(h.eventKey&&!rankOrder.has(h.eventKey))rankOrder.set(h.eventKey,i)});
-    persons=view.list.filter(r=>sourceMatch(r.packs)&&sRes.canonicalCharKeys.has(r.id));
-    stories=view.evs.filter(e=>inSource(e.mod)&&sRes.eventKeys.has(pid(e)))
-      .sort((a,b)=>(rankOrder.get(pid(a))??9999)-(rankOrder.get(pid(b))??9999));
-    cmp=Array.from(view.groups.values()).filter(g=>sourceMatch(g.packs)&&g.rows.some(r=>sRes.eventKeys.has(pid(r.e))));
-    project=view.projects.filter(m=>inSource(m.id)&&sRes.modKeys.has(m.id));
-  }else{
-    persons=view.list.filter(r=>sourceMatch(r.packs)&&match(r.search,q));
-    const terms=q.replace(/(\d+心)/g,' $1 ').trim().split(/\s+/);
-    const heart=terms.filter(s=>/^\d+心$/.test(s)),plain=terms.filter(s=>!heart.includes(s)).join(' ');
-    const matches=e=>inSource(e.mod)&&match(eventIndex.get(pid(e)),plain)&&heart.every(s=>heartIndex.get(pid(e)).includes(s));
-    stories=view.evs.filter(matches);
-    cmp=Array.from(view.groups.values()).filter(g=>sourceMatch(g.packs)&&match(g.search,plain)&&(!heart.length||g.rows.some(r=>matches(r.e))));
-    project=view.projects.filter(m=>inSource(m.id)&&match(modIndex.get(m.id),q));
-  }
-  // Give every selected project a first-page entry when browsing unfiltered, while preserving search relevance when a query is active.
-  function interleave(items,byPack){
-    if(rawQ)return items;
-    const map=new Map();
-    for(const r of items){
-      const k=byPack(r);
-      if(!map.has(k))map.set(k,[]);
-      map.get(k).push(r);
-    }
-    const packs=Array.from(map.keys());
-    if(packs[0]==='vanilla'&&packs.length>1)packs.push(packs.shift());
-    const result=[];
-    for(let i=0;result.length<items.length;i++)for(const k of packs)if(map.get(k).length>i)result.push(map.get(k)[i]);
-    return result;
-  }
-  const people=interleave(persons.filter(r=>!r.c.isRoute),r=>r.c.mod).concat(persons.filter(r=>r.c.isRoute));
-  view.lastFrom=state.from;view.lastQuery=state.q;
-  view.lastList={people,stories:interleave(stories,e=>e.mod),compare:cmp,mods:project};
-  return view.lastList;
-}
-function bylines(e){
-  return uniq(A(e.people).map(k=>people.get(ref(k,e.mod))?.name));
-}
-function exactProfile(profile){
-  return A(profile).length===state.s.size&&new Set(profile.map(x=>x.mod)).size===state.s.size&&profile.every(x=>state.s.has(x.mod)&&x.version&&x.version===mods.get(x.mod).version);
-}
-function evidence(e){
-  if(['asset','natural','replay'].includes(e.evidence)&&exactProfile(e.profile)&&e.runtimeEvidence){
-    return ({asset:'该组合的资产快照',natural:'该组合有自然触发记录',replay:'该组合有场景记录'})[e.evidence];
-  }
-  return e.evidence==='reference'?'攻略资料':e.variants.length?'静态候选':'资料整理';
-}
-function personCard(r){
-  const count=r.evs.filter(e=>inSource(e.mod)).length;
-  const packs=Array.from(r.packs);
-  const label=r.c.isRoute?'主题路线':listOf(packs.slice(0,2).map(short),' ＋ ')+(packs.length>2?' 等 '+packs.length+' 项':'');
-  const source=r.profiles.find(c=>c.mod===state.from)||r.c;
-  if(source.album){
-    const direct=node('a','person',[crest(source),span('',span('meta',label),node('strong','',r.c.name),node('small','',count?count+' 篇 · 双页相册':'双页相册'))]);
-    direct.href=albumHref(source);
-    direct.dataset.directAlbum=pid(source);
-    direct.setAttribute('aria-label',r.c.name+' · 直接进入双页相册');
-    direct.addEventListener('click',()=>savePortalReturn(r.id));
-    const detailBtn=button('角色资料与来源',()=>show('person',r.id),'open-album secondary-profile');
-    return div('person-sheet',direct,detailBtn);
-  }
-  const card=button([crest(source),span('',span('meta',label),node('strong','',r.c.name),node('small','',count?count+' 篇'+(state.from?' · 已筛选':''):'人物资料'))],()=>show('person',r.id),'person');
-  return div('person-sheet',card,albumLink(source,source.isRoute?'打开专题册':'打开相册'));
-}
-function groupButton(g){
-  return button([span('rowtop',Array.from(g.packs).map(short).join(' ＋ '),node('b','warn',g.rows.length+' 条候选')),
-    span('title',g.titles),span('sub',g.asset.split('/').pop()+' · '+g.rawId+' ｜ '+Array.from(g.labels).join('；'))],()=>show('group',g.id),'record');
-}
-function shared(e){return uniq(e.variants.map(v=>view.groups.get(groupKey(v))))}
-function eventCard(e){
-  const who=bylines(e),group=shared(e);
-  const matchedStep=view.stepByEvent?.get(pid(e));
-  const stepId=matchedStep?matchedStep.stepId:'';
-  let cover=visual('covers',e,stepId);
-  const frames=activePhotos(e,stepId);
-  if(frames.length>1){
-    const tagTimes=frames.map(m=>{
-      const v=e.variants.find(v=>v.id===m.variantId);
-      return A(v?.facts).find(t=>/^时间 +[0-9]/.test(t))?.replace(/^时间 +/,'')||'';
-    });
-    cover=span('scene-pair',frames.map((m,i)=>{
-      const v=e.variants.find(v=>v.id===m.variantId);
-      const time=A(v?.facts).find(t=>/^时间 +[0-9]/.test(t))?.replace(/^时间 +/,'');
-      const img=node('img','art-scene');img.loading='lazy';img.alt=m.alt;img.src=m.src;img.title=m.caption;
-      const t=(!time||tagTimes.filter(t=>t===time).length>1)?'图'+(i+1):time==='12:00–17:00'?'午间':time==='17:10–22:00'?'晚间':time.split('–')[0];
-      const card=span('scene-cell',img,span('scene-tag',t));card.title=time||m.caption;return card;
-    }));
-  }
-  const subText=matchedStep?('定位步骤：'+matchedStep.label+' · '+(matchedStep.when||e.when||'')):(e.when||e.action||evidence(e));
-  return button([cover,span('rowtop',short(e.mod),node('b','',frames[0]?.caption?.startsWith('剧情开场 · ')?'剧情开场':eventKinds[e.kind]||'剧情'),who.length?who.slice(0,3).join('、')+(who.length>3?' 等':''):'',group.length?node('b','warn','多来源'):''),
-    span('title',e.title),span('sub',subText)],()=>show('event',pid(e),stepId),cover?'record illustrated':'record');
-}
-function modCard(m){
-  const stats=view.stats.get(m.id);
-  return button([span('rowtop',kindNames[m.kind],node('b','',m.statusTag||status[m.status]||'资料索引'),m.version?'v'+m.version:''),
-    node('strong','',m.name),span('sub',m.summary),span('sub',stats.npcs+' 个角色档案 · '+stats.ent+' 篇 · '+stats.keys+' 条地图候选')],()=>show('mod',m.id),'overview');
-}
-function references(r,name='完整页面'){
-  const links=uniq([r.source,...A(r.references)]).map((v,i)=>link(v,i?'补充资料 '+i:'资料出处')).filter(Boolean);
-  if(!r.url&&!links.length&&!r.sourceRef)return null;
-  return div('detailsline',link(r.url,name,'cta'),links,r.sourceRef&&span('fine','出处：'+r.sourceRef));
-}
-function routeToMod(id){return button(short(id),()=>show('mod',id),'textlink')}
-function routeToEvent(e,label){return button(label||e.title,()=>show('event',pid(e)),'textlink')}
-function whoButton(k,m){
-  const c=people.get(ref(k,m));return c&&view.profiles.has(canonical(c))?button(c.name,()=>show('person',canonical(c)),'pill'):null;
-}
-function captioned(step,body){return div('paperbox',node('h3','',step),body)}
-function variants(e,v,i){
-  const heading=[short(e.mod),v.place||v.asset.split('/').pop(),v.label||('候选 '+(i+1))];
-  const op=e.mod==='vanilla'?'本体定义':operations[v.op]||'方式未定';
-  const notes=[v.sourcePack,v.sourceRef,Number.isInteger(v.patchIndex)?'补丁序号 '+v.patchIndex:''].filter(Boolean);
-  const raw=v.fullKey?'原始完整键：'+v.fullKey:v.normalizedKey?'归一化条件（不是逐字原键）：'+v.normalizedKey:'仅有事件编号：'+v.rawId;
-  const cp=A(v.when).length;
-  const packRules=cp?fold('模组加载条件 · '+cp+' 组',p('这是内容包决定是否应用补丁的条件，不是玩家进地图的触发条件。','fine'),
-    A(v.when).map(w=>node('code','',JSON.stringify(w,null,2)))):null;
-  return div('candidate',
-    div('rowtop',listOf(heading),node('b',v.op==='delete'?'warn':'',op),node('b','',evidence(e))),
-    v.op==='delete'&&p('此候选通过条件后可能移除对应完整键，本身不是一段新过场。','fine'),
-    v.dynamic&&p('含动态标记，实际值取决于内容包或运行环境。','fine'),
-    labelList(v.facts),packRules,
-    fold('事件键与来源 · '+v.rawId,node('code','',v.asset+'\n'+raw),
-      p('声明优先级：'+(v.priority||'Default')+'。不据此推断最终生效顺序。','fine'),
-      v.origin&&p('来源标注：'+v.origin,'fine'),notes.length?node('code','',notes.join(' · ')):null,
-      node('code','','素材定位：'+pid(e)+' / '+v.id),link(v.source||e.source,'查看出处')));
-}
-function mediaFor(e,stepId=''){
-  const media=mediaRows(e);
-  const allExact=media.filter(a=>exactProfile(a.profile));
-  const items=stepId?allExact.filter(a=>a.stepId===stepId):allExact;
-  const others=new Map(media.filter(a=>!exactProfile(a.profile)&&(!stepId||a.stepId===stepId)).map(a=>[a.profile.map(o=>o.mod).join(','),a.profile]));
-  const switchers=Array.from(others.values(),profile=>{
-    const ids=profile.map(x=>x.mod);
-    const label=ids.length>4?'本体 ＋ '+(ids.length-1)+' 个模组':ids.slice().sort((a,b)=>Number(b==='vanilla')-Number(a==='vanilla')).map(short).join(' ＋ ');
-    return button('切换至 '+label,()=>{
-      apply({s:select(ids),which:'event',key:pid(e),step:stepId,tab:'stories',page:1,from:'',q:''},{focus:true,packs:true});
-    },'pill media-switch',{title:profile.map(x=>short(x.mod)+' '+x.version).join(' · ')});
-  });
-  const alternatives=switchers.length?div('other-profiles',p('其他组合有实拍素材。切换后只改变图鉴筛选。','fine'),div('toolbar',switchers)):null;
-  if(!items.length){
-    if(stepId&&allExact.length){
-      const otherStepId=allExact[0].stepId||'';
-      const otherStepObj=A(e.steps).find(s=>s.id===otherStepId);
-      const stepSwitch=otherStepId?button('查看含实拍的步骤（'+(otherStepObj?.label||otherStepId)+'）',()=>show('event',pid(e),otherStepId),'pill'):null;
-      return div('other-profiles',p('当前定位步骤无对应剧情实拍，不跨步借用其他步骤的截图。','fine'),stepSwitch&&div('toolbar',stepSwitch),alternatives);
-    }
-    return alternatives;
-  }
-  const frames=items.map(a=>{
-    const file=node(a.type==='image'?'img':'video');
-    if(a.type==='image'){file.loading='lazy';file.alt=a.alt}
-    else{file.controls=true;file.preload='none';file.setAttribute('aria-label',a.alt);if(a.poster)file.poster=a.poster}
-    file.src=a.src;
-    const step=A(e.steps).find(s=>s.id===a.stepId);
-    const v=e.variants.find(v=>v.id===a.variantId);
-    let content=file;
-    if(a.type==='image'){
-      content=node('a','open-frame',file);content.href=a.src;content.target='_blank';content.rel='noopener';
-      content.setAttribute('aria-label','查看原图：'+a.alt);
-    }
-    return node('figure','',content,node('figcaption','',listOf([step?.label,v?.label||v?.rawId,a.caption])));
-  });
-  return div('event-media',fold('截图与视频 · '+frames.length+'（含剧透）',frames),alternatives);
-}
-function related(e){
-  const rel=new Map();
-  for(const r of A(e.related)){
-    if(!r.key)continue;
-    const key=ref(r.key,r.mod||e.mod);
-    if(view.active.has(key)&&key!==pid(e))rel.set(key,r.label);
-  }
-  for(const r of A(e.vanillaLinks)){
-    if(!r.key)continue;
-    const k=ref(r.key,'vanilla');
-    if(view.active.has(k)&&k!==pid(e)&&!rel.has(k))rel.set(k,'本体 · '+r.label);
-  }
-  for(const id of A(e.relatedRawIds))for(const k of eventByRaw.get(e.mod+':'+id)||[])if(view.active.has(k)&&k!==pid(e)&&!rel.has(k))rel.set(k,'');
-  if(!rel.size)return null;
-  return captioned('相关剧情',Array.from(rel).map(([k,l])=>div('trow',routeToEvent(entries.get(k),l))));
-}
-function eventDetail(e){
-  const activeStep=(state.which==='event'&&state.key===pid(e))?state.step:'';
-  const groups=shared(e),cast=A(e.people).map(k=>whoButton(k,e.mod));
-  const origin=people.get(new URLSearchParams(location.hash.slice(1)).get('album'));
-  const isLinked=origin&&[...A(origin.recommended),...A(origin.routes).flatMap(group=>A(group.links))]
-    .some(link=>link.key&&ref(link.key,origin.mod)===pid(e));
-  const backToAlbum=origin&&state.s.has(origin.mod)&&(isLinked||A(e.people).some(k=>{
-    const c=people.get(ref(k,e.mod));return c&&canonical(c)===canonical(origin);
-  }))?albumLink(origin,'‹ 返回'+origin.name+'的相册',e):null;
-  const leahDualBtn=(!backToAlbum&&A(e.people).some(k=>ref(k,e.mod)==='vanilla:Leah'))
-    ?node('a','open-album','在莉亚双页相册中打开')
-    :null;
-  if(leahDualBtn)leahDualBtn.href=albumHref(people.get('vanilla:Leah'),e,activeStep);
-  const steps=A(e.steps).map((step,i)=>{
-    const box=captioned((i+1)+' · '+step.label,[p(step.when),p(step.action)]);
-    box.id='step-'+step.id;box.dataset.step=step.id;
-    if(activeStep&&activeStep===step.id)box.classList.add('step-target');
-    return box;
-  });
-  const recapParas=A(e.recap).length?A(e.recap):(e.summary?[e.summary]:[]);
-  const choiceBlock=A(e.choiceItems).length
-    ?node('dl','portal-choices',A(e.choiceItems).map(ci=>div(ci.tone||'',node('dt','',ci.label),node('dd','',ci.result))))
-    :labelList(e.choices);
-  const spoilers=(recapParas.length||choiceBlock)?fold('剧情回顾与选择（含剧透）',...recapParas.map(rp=>p(rp)),choiceBlock):null;
-  const raw=A(e.conditions).length&&!e.variants.length?A(e.conditions).map(c=>captioned(listOf([c.place,c.label])||'条件',[labelList(c.facts),link(c.source)])):null;
-  return div('detail',div('rowtop',routeToMod(e.mod),node('b','',eventKinds[e.kind]||'剧情'),evidence(e)),node('h2','',e.title),
-    cast.some(Boolean)||backToAlbum||leahDualBtn?div('toolbar',backToAlbum||leahDualBtn,cast):null,
-    eventCover(e,activeStep),historyLink(e),mediaFor(e,activeStep),
-    e.when||e.action||A(e.facts).length?captioned('如何触发',[p(e.when),p(e.action),labelList(e.facts)]):null,
-    A(e.requires).length&&p('联动要求：'+e.requires.map(short).join('、'),'fine'),
-    groups.length?div('pile',p('这个组合中有其他来源涉及同一地点和编号。打开对照查看各条条件。','hint'),groups.map(groupButton)):null,
-    steps,raw,e.variants.length&&node('h3','','地图条件 · '+e.variants.length+' 条'),
-    e.variants.map((v,i)=>variants(e,v,i)),
-    exactProfile(e.profile)&&e.runtimeEvidence?fold('组合核验记录',p(text(e.runtimeEvidence))):null,
-    spoilers,related(e),references(e,'查看原图鉴'),
-    fold('资料标识与出处',node('code','',pid(e)),A(e.sourceRefs).map(s=>node('code','',s)),p('资料版本：'+(mods.get(e.mod).version||'未标记'),'fine')));
-}
-function representative(c){
-  const index=window.SGW_PEOPLE_PHOTOS;
-  const alias=pid(c),who=index?.aliases?.[alias],m=index?.photos?.[who];
-  const place=index?.places?.[index?.placeAliases?.[alias]];
-  function relatedPlace(){
-    if(place){
-      const exact=exactProfile(place.profile);
-      const img=exact?node('img'):null;
-      if(img){img.src=place.src;img.alt=place.alt;img.width=224;img.height=126;img.decoding='async'}
-      const photo=node('a',exact?'place-frame':'place-frame switch-only',img,
-        span('',node('b','','相关地点 · '+place.title),node('small','',place.sourceLabel+' · '+place.stamp),
-        node('small','',place.caption),node('small','',exact?'查看地点原图 ›':'查看拍摄组合的地点 ›')));
-      photo.href=exact?place.src:'index.html#'+new URLSearchParams({mods:place.profile.map(x=>x.mod).join(','),t:'people',person:alias});
-      return photo;
+
+    const placeKey = (pp.places && pp.places[canonKey])
+      ? canonKey
+      : (pp.placeAliases && pp.placeAliases[canonKey]);
+    if (placeKey && pp.places && pp.places[placeKey]) {
+      const pl = pp.places[placeKey];
+      if (profileActive(pl.profile)) {
+        return {
+          src: pl.src,
+          alt: pl.alt || "",
+          caption: pl.caption || pl.title || "",
+          tag: "相关地点实拍",
+          sourceLabel: pl.sourceLabel || ""
+        };
+      }
     }
     return null;
   }
-  if(!m||!m.aliases.includes(alias)){
-    if(place){
-      const album=node('a','person-index-link','查看人物影集 ›');album.href='characters.html#'+place.anchor;
-      return div('person-proof',relatedPlace(),album);
+
+  // --------------------------------------------------------------------------
+  // URL Hash Routing
+  // --------------------------------------------------------------------------
+  function readHash() {
+    const raw = location.hash.replace(/^#/, "");
+    const params = new URLSearchParams(raw);
+
+    if (params.has("mods")) {
+      const next = new Set(["vanilla"]);
+      params.get("mods").split(",").map((s) => s.trim()).filter(Boolean).forEach((id) => {
+        if (modsById[id]) addWithDeps(next, id);
+      });
+      state.selectedMods = next;
+    } else if (!raw) {
+      state.selectedMods = defaultAllMods();
     }
-    const ref=index?.openings?.[index?.openingAliases?.[alias]];
-    if(!ref)return null;
-    const exact=exactProfile(ref.profile);
-    const img=exact?node('img'):null;
-    if(img){img.src=ref.src;img.alt=ref.alt;img.width=224;img.height=126;img.decoding='async'}
-    const intro=node('a',exact?'intro-frame':'intro-frame switch-only',img,
-      span('',node('b','','剧情开场 · '+ref.stamp),node('small','',ref.sourceLabel),
-      node('small','',exact?'关联剧情，未确认本人入镜 ›':'查看拍摄组合的剧情 ›')));
-    intro.href=ref.href;
-    return div('person-proof',intro);
+
+    const t = params.get("t");
+    if (t && ["people", "stories", "compare", "mods"].includes(t)) {
+      state.tab = t;
+    } else if (!params.has("event")) {
+      state.tab = "people";
+    }
+
+    state.query = params.get("q") || "";
+    const inp = byId("search");
+    if (inp && inp.value !== state.query) inp.value = state.query;
+
+    const lm = params.get("mod") || "";
+    state.limitMod = (!lm || modsById[lm] || lm === "__npc__") ? lm : "";
+    state.fromParam = params.get("from") || "";
+    if (state.fromParam && !state.limitMod && (modsById[state.fromParam] || state.fromParam === "@npc")) {
+      state.limitMod = state.fromParam === "@npc" ? "__npc__" : state.fromParam;
+    }
+
+    const ck = params.get("char") || "";
+    if (ck && charsByPid[ck]) {
+      state.activeCharKey = pid(canonicalChar(charsByPid[ck]));
+      state.tab = "people";
+    } else {
+      state.activeCharKey = "";
+    }
+
+    const ek = params.get("event") || "";
+    if (ek && eventsByPid[ek]) {
+      state.focusEventKey = ek;
+      const ev = eventsByPid[ek];
+      if (!state.selectedMods.has(ev.mod)) addWithDeps(state.selectedMods, ev.mod);
+      if (!params.has("t")) state.tab = "stories";
+    } else {
+      state.focusEventKey = "";
+    }
+
+    state.focusStep = params.get("step") || "";
   }
-  const pic=node('img');pic.src=m.src;pic.alt=m.alt;pic.width=224;pic.height=126;pic.decoding='async';
-  const desc=alias==='jasper:Jasper'?'来自东斯卡普，并非旧独立版画面。':(m.eventKey?'查看拍摄组合的剧情 ›':m.category==='reserve'?'查看人物原图 ›':'查看日常原图 ›');
-  const link=node('a','person-frame',pic,span('',node('b','','人物照片 · '+m.label),node('small','','摄于 '+m.sourceLabel),node('small','',desc)));
-  link.href=m.href;link.dataset.personId=who;link.title=m.caption;
-  const portfolio=node('a','person-index-link','查看人物影集 ›');portfolio.href='characters.html#'+m.anchor;
-  return div('person-proof',link,relatedPlace(),portfolio);
-}
-function personDetail(r){
-  const filtered=r.evs.filter(e=>inSource(e.mod));
-  const more=r.evs.filter(e=>!inSource(e.mod));
-  const heading=div('withpic',crest(r.c),div('',node('h2','',r.c.name),p(listOf([r.c.english||A(r.c.aliases).find(s=>/^[A-Za-z ]+$/.test(s)),r.c.section]),'fine')));
-  const groups=r.profiles.map(c=>div('paperbox',div('rowtop',routeToMod(c.mod),c.birthday, c.home),p(c.bio),
-    A(c.lovedGifts).length?label('最爱',c.lovedGifts.join('、')):null,div('toolbar',albumLink(c),span('fine',data.visuals?.portraits?.[pid(c)]?.credit)),references(c,'经典版相册')));
-  return div('detail',heading,representative(r.c),groups,node('h3','','相关条目 · '+filtered.length),
-    filtered.length?div('pile',filtered.map(eventCard)):p('当前范围内尚无可核实的关联剧情。','hint'),
-    more.length?fold('组合内其他来源 · '+more.length,div('pile',more.map(eventCard))):null);
-}
-function groupDetail(g){
-  const rows=g.rows.map(({e,v},i)=>div('paperbox',div('rowtop',routeToMod(e.mod),evidence(e)),
-    routeToEvent(e),p(e.when),p(e.action),variants(e,v,i)));
-  return div('detail',div('rowtop',Array.from(g.packs).map(short).join(' ＋ '),node('b','warn','候选对照')),node('h2','',g.titles),
-    p(g.asset+' · '+g.rawId,'fine'),p(Array.from(g.labels).join('；')+'。','hint'),
-    p('仅按相同地点与事件编号并排。不同条件可能各自触发；即使完整键相同，也须核对内容包配置、实际载入顺序和存档。下列顺序不代表覆盖关系。','fine'),rows);
-}
-function releasePanels(m){
-  const archive=m.archive;
-  const source=archive?div('paperbox archive-proof',
-    node('h3','','官方发行包'),
-    p('版本 '+archive.version+' · 文件 '+archive.fileId+' · '+(archive.bytes/1048576).toFixed(2)+' MiB'),
-    link(archive.url,'核对 Nexus 发行文件'),
-    fold('文件校验与组件',node('code','','SHA-256: '+archive.sha256),
-      A(archive.components).map(c=>node('code','',c.id+' · '+c.version))),
-    p('发行包用于核对内容和版本，不代表已安装。','fine')):null;
-  const record=m.runtime;
-  const stageName={smapi:'SMAPI 已加载；未进入存档',title:'到达标题界面',save:'载入测试存档',asset:'导出事件资产'};
-  const observed=record&&record.notes&&record.observedAt&&Object.hasOwn(stageName,record.stage)&&state.s.has(m.id)&&exactProfile(record.profile);
-  const run=observed?div('paperbox runtime-proof',node('h3','','当前组合的游戏记录'),
-    p(stageName[record.stage]+' · '+record.observedAt),p(record.notes),
-    p('只证明记录所述的载入阶段，不说明具体剧情已经触发。','fine')):
-    p('没有与当前组合及版本完全匹配的游戏运行记录。','fine');
-  const tryIt=record&&!observed&&A(record.profile).length?button(
-    '查看记录所用组合'+(record.profile.some(o=>mods.get(o.mod)?.optInOnly)?'（含 alpha）':''),
-    ()=>apply({s:select(record.profile.map(o=>o.mod)),tab:'mods',which:'mod',key:m.id,from:'',q:'',page:1},{focus:true,packs:true}),'textlink'):null;
-  return [source,run,tryIt];
-}
-function modDetail(m){
-  const selected=state.s.has(m.id),stats=view.stats.get(m.id);
-  const deps=A(m.requires),conflicts=uniq(A(m.conflicts).concat(m.supersededBy));
-  const external=uniq([m.url,...A(m.evidence)]).filter(s=>typeof s==='string'&&s.startsWith('https://')&&s!==m.archive?.url);
-  const block=Array.from(state.s).filter(id=>conflict(id,m.id));const legacy=m.supersededBy;
-  const scope=selected?[button('查看角色',()=>apply({tab:'people',from:m.id,which:'',page:1,q:''},{focus:true}),'cta'),button('查看剧情',()=>apply({tab:'stories',from:m.id,which:'',page:1,q:''},{focus:true}),'cta')]:
-    [button('本体＋此模组',()=>switchPacks(select([m.id])),'cta'),!block.length&&button('加入当前组合',()=>toggle(m.id,true),'cta')];
-  const fields=div('paperbox',
-    label('作者',m.author),label('资料版本',m.version),label('隔离安装版本',m.installedVersion||'没有对应的本机版本记录'),label('已核对发布版本',m.latestVersion),label('说明',m.notes),
-    deps.length&&label('必需模组',deps.map(short).join('、')),
-    A(m.optional).length&&label('可选联动',m.optional.map(short).join('、')),
-    conflicts.length&&label('不可同时启用',conflicts.map(short).join('、')),
-    A(m.dependencyIds).length&&label('其他运行依赖',m.dependencyIds.join('、')),
-    A(m.alternateReleases).length&&fold('独立发行版本（不与当前资料混用）',m.alternateReleases.map(rel=>link(rel.url,listOf([rel.name,rel.version])))),
-    A(m.uniqueIds).length&&fold('组件标识',A(m.uniqueIds).map(s=>node('code','',s))),
-    external.length&&div('detailsline',external.map((u,i)=>link(u,i?'证据 '+i:'资料来源'))));
-  return div('detail',div('rowtop',kindNames[m.kind],node('b','',m.statusTag||status[m.status]||'资料索引'),selected?'当前组合内':'未选择'),
-    node('h2','',m.name),p(m.title,'fine'),p(m.summary),
-    m.optInOnly&&p('此项目是 alpha 测试版，只有手动选择或打开指定组合时才显示其剧情。','hint'),
-    legacy&&p('历史独立包，现已整合到 '+short(legacy)+'。此处仅用于对照。','hint'),
-    !selected&&block.length?p('与当前组合中的 '+block.map(short).join('、')+' 互斥。可另开本体组合对照。','hint'):null,
-    stats&&p(stats.npcs+' 份角色档案 · '+stats.ent+' 篇条目 · '+stats.keys+' 条地图候选 · '+stats.sum+' 篇有回顾','fine'),
-    stats&&!stats.ent?p('当前只有项目或人物资料。没有可核实的剧情时，不会生成虚构的过场或冲突结论。','hint'):null,
-    div('toolbar',scope),fields,releasePanels(m),
-    p('本机安装记录取自采集时的隔离配置，不是对你当前游戏的实时检测。','fine'),
-    m.releaseChannel&&p('发布渠道：'+m.releaseChannel,'fine'));
-}
-function fillSelect(){
-  const source=by('limit');
-  const options=[new Option('全部已选来源','')];
-  for(const [k,name] of Object.entries(scopeLabels))if(view.projects.some(m=>'@'+m.kind===k))options.push(new Option('分类 · '+name,k));
-  for(const m of view.projects)options.push(new Option(m.id==='vanilla'?'只看本体来源':m.name,m.id));
-  source.replaceChildren(...options);source.value=state.from;
-}
-function renderResults(list,options){
-  const target=by('results'),rows=list[state.tab],count=rows.length;
-  target.replaceChildren();
-  let detail=null;
-  if(state.which){
-    if(state.which==='person'&&view.profiles.has(state.key))detail=personDetail(view.profiles.get(state.key));
-    if(state.which==='event'&&view.active.has(state.key))detail=eventDetail(entries.get(state.key));
-    if(state.which==='group'&&view.groups.has(state.key))detail=groupDetail(view.groups.get(state.key));
-    if(state.which==='mod'&&mods.has(state.key))detail=modDetail(mods.get(state.key));
-    const label=({person:'角色资料',event:'剧情详情',group:'来源对照',mod:'模组资料'})[history.state?.galleryFrom]||cols[state.tab]+'列表';
-    add(target,button('← 返回'+label,back,'back'),detail||p('该条目不在当前组合内或标识已变更，请返回列表重新选择。','hint'));
-  }else{
-    if(state.tab==='compare')add(target,p('同地点、同编号且有多个来源的条目，并排核对触发条件和补丁。这里列的是可能生效的候选，不按显示顺序判胜负。','hint'));
-    if(state.tab==='mods')add(target,p('只列当前组合内的项目。点自选模组旁的书本可查阅未选项目。勾选资料不会安装或更新模组。','hint'));
-    if(state.tab==='people'&&list.people.some(r=>r.c.isRoute))add(target,p('同一位村民的不同来源合在一张卡片，主题路线另列。','fine'));
-    if(state.tab==='stories'&&!state.from&&!state.q)target.append(p('篇数按资料条目计算。同一篇可有多个入口，包含攻略、来信和后台进度，不等同于过场数。','fine'));
-    if(!count){
-      let msg=state.tab==='compare'?'这个范围未发现跨来源候选。不代表所有已选模组都兼容。':'当前范围没有符合条件的条目。';
-      if(state.from&&mods.has(state.from)&&!view.stats.get(state.from).ent&&state.tab!=='mods')msg='当前来源尚无已核实的关联剧情。可查看模组资料和适用范围。';
-      add(target,div('empty',p(msg),div('toolbar',
-        (state.q||state.from)&&button('清除筛选',()=>apply({from:'',q:'',page:1}),'cta'),
-        state.from&&mods.has(state.from)&&button('查看项目',()=>show('mod',state.from),'cta'),
-        state.tab!=='stories'&&list.stories.length>0&&button('查看 '+list.stories.length+' 篇剧情',()=>listPage('stories'),'cta'),
-        state.tab!=='mods'&&!list.stories.length&&button('查看模组资料',()=>apply({tab:'mods',which:'',q:'',page:1}),'cta'))));
-    }else{
-      const total=Math.ceil(count/PAGE),page=Math.min(state.page,total);
-      const card=({people:personCard,stories:eventCard,compare:groupButton,mods:modCard})[state.tab];
-      const contents=div(state.tab==='people'?'cards':'pile',rows.slice((page-1)*PAGE,page*PAGE).map(card));target.append(contents);
-      if(total>1){
-        const prev=button('上一页',()=>apply({page:page-1},{focus:true}));
-        const next=button('下一页',()=>apply({page:page+1},{focus:true}));
-        prev.disabled=page<=1;next.disabled=page>=total;
-        const jump=node('select','pagejump');jump.setAttribute('aria-label','跳到指定页');
-        for(let i=1;i<=total;i++)jump.add(new Option('第 '+i+' / '+total+' 页',i,false,i===page));
-        jump.addEventListener('change',()=>apply({page:Number(jump.value)},{focus:true}));
-        target.append(div('pager',prev,jump,next));
+
+  function buildHashString(overrides) {
+    const o = Object.assign({
+      selectedMods: state.selectedMods,
+      tab: state.tab,
+      limitMod: state.limitMod,
+      fromParam: state.fromParam,
+      query: state.query,
+      activeCharKey: state.activeCharKey,
+      focusEventKey: state.focusEventKey,
+      focusStep: state.focusStep
+    }, overrides || {});
+    const params = new URLSearchParams();
+    if (!sameSet(o.selectedMods, defaultAllMods())) {
+      params.set("mods", Array.from(o.selectedMods).join(","));
+    }
+    if (o.tab !== "people") params.set("t", o.tab);
+    if (o.limitMod) params.set("mod", o.limitMod);
+    if (o.fromParam) params.set("from", o.fromParam);
+    if (o.query && o.query.trim()) params.set("q", o.query.trim());
+    if (o.activeCharKey && o.tab === "people") params.set("char", o.activeCharKey);
+    if (o.focusEventKey) params.set("event", o.focusEventKey);
+    if (o.focusStep) params.set("step", o.focusStep);
+    return params.toString() ? "#" + params.toString() : "";
+  }
+
+  function writeHash(replace) {
+    const nextHash = buildHashString();
+    if (location.hash === nextHash) return;
+    if (replace) history.replaceState(null, "", location.pathname + location.search + nextHash);
+    else history.pushState(null, "", location.pathname + location.search + nextHash);
+  }
+
+  // --------------------------------------------------------------------------
+  // Unified Search Suggest Dropdown (#search-suggest)
+  // --------------------------------------------------------------------------
+  function hideSuggest() {
+    const box = byId("search-suggest");
+    if (box) {
+      box.hidden = true;
+      box.innerHTML = "";
+    }
+  }
+
+  function updateSuggest() {
+    const box = byId("search-suggest");
+    if (!box || !searchEngine) return;
+    const q = state.query.trim();
+    if (!q) {
+      hideSuggest();
+      return;
+    }
+    const res = searchEngine.query(q, {
+      activeMods: state.selectedMods,
+      fromFilter: state.limitMod === "__npc__" ? "@npc" : state.limitMod,
+      focusCharacterKey: state.activeCharKey,
+      limit: 10
+    });
+    if (res.empty || !res.hits.length) {
+      hideSuggest();
+      return;
+    }
+    box.innerHTML = res.hits.map((hit) => {
+      let href = "";
+      let badge = "";
+      if (hit.type === "character") {
+        href = buildHashString({ tab: "people", activeCharKey: hit.canonicalKey, focusEventKey: "", focusStep: "", query: "" });
+        badge = "角色";
+      } else if (hit.type === "step" || hit.type === "event") {
+        href = buildHashString({ tab: "stories", activeCharKey: "", focusEventKey: hit.eventKey, focusStep: hit.stepId || "", query: "" });
+        badge = hit.subtitle || "剧情";
+      } else {
+        href = buildHashString({ tab: "mods", activeCharKey: "", focusEventKey: "", focusStep: "", limitMod: hit.key, query: "" });
+        badge = "模组";
+      }
+      return (
+        '<a class="suggest-hit" href="' + esc(href || "#") + '" data-suggest-type="' + esc(hit.type) + '"' +
+          ' data-suggest-char="' + esc(hit.canonicalKey || "") + '"' +
+          ' data-suggest-event="' + esc(hit.eventKey || "") + '"' +
+          ' data-suggest-step="' + esc(hit.stepId || "") + '"' +
+          ' data-suggest-mod="' + esc(hit.type === "mod" ? hit.key : "") + '">' +
+          '<span>' + esc(hit.title) + '</span>' +
+          '<span class="suggest-sub">' + esc(badge) + '</span>' +
+        '</a>'
+      );
+    }).join("");
+    box.hidden = false;
+  }
+
+  function activateSuggestLink(a) {
+    if (!a) return;
+    const typ = a.getAttribute("data-suggest-type");
+    state.query = "";
+    const inp = byId("search");
+    if (inp) inp.value = "";
+    hideSuggest();
+    if (typ === "character") {
+      state.tab = "people";
+      state.activeCharKey = a.getAttribute("data-suggest-char") || "";
+      state.focusEventKey = "";
+      state.focusStep = "";
+    } else if (typ === "step" || typ === "event") {
+      state.tab = "stories";
+      state.activeCharKey = "";
+      state.focusEventKey = a.getAttribute("data-suggest-event") || "";
+      state.focusStep = a.getAttribute("data-suggest-step") || "";
+    } else if (typ === "mod") {
+      state.tab = "mods";
+      state.limitMod = a.getAttribute("data-suggest-mod") || "";
+      state.activeCharKey = "";
+      state.focusEventKey = "";
+      state.focusStep = "";
+    }
+    byId("sidebar").classList.remove("open");
+    writeHash(false);
+    render();
+  }
+
+  // --------------------------------------------------------------------------
+  // Save File XML Diagnostic Engine
+  // --------------------------------------------------------------------------
+  function getNpcPoints(npcKeyOrName) {
+    if (!state.saveProfile || !npcKeyOrName) return 0;
+    const map = state.saveProfile.friendships;
+    if (npcKeyOrName in map) return map[npcKeyOrName];
+    const low = String(npcKeyOrName).toLowerCase();
+    for (const k of Object.keys(map)) {
+      if (k.toLowerCase() === low) return map[k];
+    }
+    return 0;
+  }
+
+  function diagnoseEvent(ev, fallbackChar) {
+    const rawIds = (ev.variants || []).map((v) => v.rawId).filter(Boolean);
+    const isSeen = state.seenIds.has(pid(ev)) || rawIds.some((r) => state.seenIds.has(r));
+    if (isSeen) {
+      return { status: "seen", label: "✓ 已触发过此篇" };
+    }
+    if (!state.saveProfile) {
+      return { status: "none", label: "" };
+    }
+    const targetNpc = ev.reqNpc || (fallbackChar && (fallbackChar.npcKey || fallbackChar.id)) || "";
+    const curPts = getNpcPoints(targetNpc);
+    const reqPts = Number(ev.reqPoints || 0);
+    const ptsGap = Math.max(0, reqPts - curPts);
+    const missingPrereqs = (ev.prereqRawIds || []).filter((rid) => !state.seenIds.has(rid));
+
+    if (ptsGap === 0 && missingPrereqs.length === 0) {
+      return {
+        status: "ready",
+        label: "✨ 存档好感与前置已满足，符合时段与天气即可直接去触发"
+      };
+    }
+    const reasons = [];
+    if (ptsGap > 0) {
+      const gifts = Math.max(1, Math.ceil(ptsGap / 80));
+      reasons.push("好感还差 " + ptsGap + " 点（当前 " + curPts + " / " + reqPts + " 点，约送 " + gifts + " 次最爱礼物）");
+    }
+    if (missingPrereqs.length > 0) {
+      reasons.push("需先完成前置事件 #" + missingPrereqs[0]);
+    }
+    return {
+      status: "gap",
+      label: "🔒 差一步解锁：" + reasons.join("；")
+    };
+  }
+
+  function renderSavePanel() {
+    const panel = byId("save-panel");
+    if (!panel) return;
+    panel.hidden = !state.saveOpen;
+    if (!state.saveOpen) return;
+
+    if (!state.saveProfile) {
+      panel.innerHTML =
+        '<div class="save-top-row">' +
+          '<div>' +
+            '<div style="font-weight:600;font-size:15px">核对我的游戏存档进度</div>' +
+            '<div style="font-size:12.5px;color:var(--text-muted);margin-top:2px">纯浏览器本地解析星露谷存档文件（位于 <span class="code-token">%APPDATA%/StardewValley/Saves</span>），零上传，自动计算每位村民当前心数与可触发剧情。</div>' +
+          '</div>' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+            '<button type="button" id="btnDemoSave" class="btn-sm primary">载入示例存档体验</button>' +
+            '<label class="btn-sm" style="cursor:pointer"><span>选择本地存档文件…</span><input id="saveXmlInput" type="file" hidden></label>' +
+          '</div>' +
+        '</div>';
+    } else {
+      const activeEvents = DATA.events.filter(eventActive);
+      const counts = { total: activeEvents.length, ready: 0, gap: 0, seen: 0 };
+      activeEvents.forEach((ev) => {
+        const d = diagnoseEvent(ev, null);
+        if (d.status === "ready") counts.ready += 1;
+        else if (d.status === "gap") counts.gap += 1;
+        else if (d.status === "seen") counts.seen += 1;
+      });
+
+      panel.innerHTML =
+        '<div class="save-top-row">' +
+          '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">' +
+            '<strong style="font-size:15px">👨‍🌾 ' + esc(state.saveProfile.farmer) + ' · ' + esc(state.saveProfile.farm) + '</strong>' +
+            '<span class="save-world-pill">' + esc(state.saveProfile.dateText) + '</span>' +
+          '</div>' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+            '<label class="btn-sm" style="cursor:pointer"><span>更换存档文件…</span><input id="saveXmlInput" type="file" hidden></label>' +
+            '<button type="button" id="btnResetSave" class="btn-sm">退出存档核对</button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="save-kpi-grid">' +
+          '<button type="button" class="save-kpi-btn' + (state.saveFilter === "all" ? " active" : "") + '" data-sfilter="all">' +
+            '<span class="save-kpi-num">' + counts.total + ' 篇</span><span class="save-kpi-label">当前范围全部剧情</span>' +
+          '</button>' +
+          '<button type="button" class="save-kpi-btn' + (state.saveFilter === "ready" ? " active" : "") + '" data-sfilter="ready">' +
+            '<span class="save-kpi-num" style="color:var(--accent)">✨ ' + counts.ready + ' 篇可触发</span><span class="save-kpi-label">好感与前置已满足</span>' +
+          '</button>' +
+          '<button type="button" class="save-kpi-btn' + (state.saveFilter === "gap" ? " active" : "") + '" data-sfilter="gap">' +
+            '<span class="save-kpi-num" style="color:var(--amber)">🔒 ' + counts.gap + ' 篇差一步</span><span class="save-kpi-label">查看还差多少好感点</span>' +
+          '</button>' +
+          '<button type="button" class="save-kpi-btn' + (state.saveFilter === "seen" ? " active" : "") + '" data-sfilter="seen">' +
+            '<span class="save-kpi-num">' + counts.seen + ' 篇已看过</span><span class="save-kpi-label">存档已记录触发</span>' +
+          '</button>' +
+        '</div>';
+    }
+
+    const demoBtn = byId("btnDemoSave");
+    if (demoBtn) {
+      demoBtn.addEventListener("click", () => {
+        state.saveProfile = {
+          farmer: "阿尤（示例档）",
+          farm: "星露农场",
+          dateText: "第 2 年 · 秋季 16 日",
+          friendships: { Leah: 1620, Abigail: 1100, Haley: 1550, Shane: 1600, Pierre: 1520, Aideen: 1150, Claire: 540, Richard: 1300, Juna: 600 }
+        };
+        ["50", "51", "611944", "57871001", "75160102", "86060001"].forEach((id) => state.seenIds.add(id));
+        persistSeen();
+        render();
+      });
+    }
+    const resetBtn = byId("btnResetSave");
+    if (resetBtn) {
+      resetBtn.addEventListener("click", () => {
+        state.saveProfile = null;
+        state.saveFilter = "all";
+        render();
+      });
+    }
+    const xmlInput = byId("saveXmlInput");
+    if (xmlInput) {
+      xmlInput.addEventListener("change", (ev) => {
+        const file = ev.target.files && ev.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          try {
+            const doc = new DOMParser().parseFromString(String(reader.result || ""), "text/xml");
+            const seenNodes = doc.querySelectorAll("eventsSeen > int, eventsSeen > string");
+            const mailNodes = doc.querySelectorAll("mailReceived > string");
+            if (!seenNodes.length && !mailNodes.length) return;
+            state.seenIds.clear();
+            seenNodes.forEach((n) => { if (n.textContent) state.seenIds.add(n.textContent.trim()); });
+            mailNodes.forEach((n) => { if (n.textContent) state.seenIds.add(n.textContent.trim()); });
+            const friendships = {};
+            doc.querySelectorAll("friendshipData > item").forEach((item) => {
+              const k = item.querySelector("key > string");
+              const p = item.querySelector("value > Friendship > Points");
+              if (k && p && k.textContent) {
+                friendships[k.textContent.trim()] = parseInt(p.textContent.trim(), 10) || 0;
+              }
+            });
+            const farmerN = doc.querySelector("SaveGame > player > name, Farmer > name");
+            const farmN = doc.querySelector("SaveGame > player > farmName, Farmer > farmName");
+            const yrN = doc.querySelector("SaveGame > year");
+            const snN = doc.querySelector("SaveGame > currentSeason");
+            const dyN = doc.querySelector("SaveGame > dayOfMonth");
+            const sMap = { spring: "春季", summer: "夏季", fall: "秋季", winter: "冬季" };
+            const sZh = snN ? (sMap[snN.textContent.trim().toLowerCase()] || snN.textContent.trim()) : "";
+            state.saveProfile = {
+              farmer: (farmerN && farmerN.textContent) ? farmerN.textContent.trim() : file.name,
+              farm: (farmN && farmN.textContent) ? farmN.textContent.trim() + "农场" : "本地农场",
+              dateText: (yrN ? "第 " + yrN.textContent.trim() + " 年 · " : "") + (sZh ? sZh + " " : "") + (dyN ? dyN.textContent.trim() + " 日" : "已载入"),
+              friendships
+            };
+            persistSeen();
+            render();
+          } catch (err) {}
+        };
+        reader.readAsText(file);
+      });
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // 1:1 Square-Pixel Dynamic Scenic Window Banner (336x46 Canvas)
+  // --------------------------------------------------------------------------
+  let scenicTick = 0;
+  function hashHue(str) {
+    let h = 0;
+    for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) | 0;
+    const hairs = ["#c9592c", "#6b442a", "#352e47", "#9f5a3c", "#874c9e", "#d49b38", "#2d5a4c"];
+    const shirts = ["#386b48", "#355a7a", "#6d4534", "#4c7d6e", "#7a3e48", "#314766"];
+    return {
+      hair: hairs[Math.abs(h) % hairs.length],
+      shirt: shirts[Math.abs(h >> 3) % shirts.length],
+      skin: "#f4cfa8"
+    };
+  }
+
+  function drawScenicBanner(charSeed) {
+    const canvas = byId("scenicCanvas");
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    const W = 336, H = 46;
+    const season = state.scenicSeason;
+    const tod = state.scenicTod;
+    const pal = hashHue(charSeed || "Leah");
+
+    const skies = {
+      day:   ["#67a3d9", "#93c9e8", "#cdeaf7"],
+      dusk:  ["#3a315e", "#874e62", "#e39666"],
+      night: ["#11182f", "#1a2647", "#26385e"]
+    }[tod] || ["#67a3d9", "#93c9e8", "#cdeaf7"];
+
+    ctx.fillStyle = skies[0]; ctx.fillRect(0, 0, W, 11);
+    ctx.fillStyle = skies[1]; ctx.fillRect(0, 11, W, 10);
+    ctx.fillStyle = skies[2]; ctx.fillRect(0, 21, W, 9);
+
+    if (tod === "night") {
+      ctx.fillStyle = "#fff4cc";
+      [[22,5],[58,8],[96,4],[138,7],[176,5],[214,9],[252,6],[296,8]].forEach((pt, idx) => {
+        if ((scenicTick + idx * 5) % 20 < 15) ctx.fillRect(pt[0], pt[1], 1, 1);
+      });
+      ctx.fillStyle = "#f7e9c9"; ctx.fillRect(262, 5, 5, 5);
+      ctx.fillStyle = skies[0]; ctx.fillRect(264, 5, 3, 3);
+    } else {
+      ctx.fillStyle = tod === "dusk" ? "#ffd175" : "#fff7cc";
+      ctx.fillRect(256, tod === "dusk" ? 15 : 6, 6, 6);
+      ctx.fillStyle = tod === "dusk" ? "rgba(255,222,186,0.5)" : "rgba(255,255,255,0.68)";
+      const c1 = (35 + Math.floor(scenicTick * 0.2)) % (W + 30) - 20;
+      const c2 = (185 + Math.floor(scenicTick * 0.15)) % (W + 30) - 20;
+      ctx.fillRect(c1, 7, 16, 3); ctx.fillRect(c1 + 3, 5, 9, 2);
+      ctx.fillRect(c2, 11, 13, 2); ctx.fillRect(c2 + 2, 9, 7, 2);
+    }
+
+    const mtnColor = tod === "night" ? "#1f2e4f" : (tod === "dusk" ? "#594664" : "#5e879e");
+    ctx.fillStyle = mtnColor;
+    for (let x = 0; x < W; x++) {
+      const h1 = Math.max(0, 14 - Math.abs(x - 98) * 0.24);
+      const h2 = Math.max(0, 17 - Math.abs(x - 196) * 0.22);
+      const h3 = Math.max(0, 11 - Math.abs(x - 278) * 0.25);
+      const top = Math.floor(29 - Math.max(h1, h2, h3));
+      ctx.fillRect(x, top, 1, 29 - top);
+    }
+    if (season === "winter") {
+      ctx.fillStyle = tod === "night" ? "#b6c9e0" : "#ffffff";
+      ctx.fillRect(94, 15, 8, 2); ctx.fillRect(191, 12, 10, 3);
+    }
+
+    const turf = {
+      spring: tod === "night" ? "#244338" : "#62a556",
+      summer: tod === "night" ? "#1f4036" : "#4b9249",
+      fall:   tod === "night" ? "#45302b" : "#c77d3b",
+      winter: tod === "night" ? "#899ebe" : "#edf3f9"
+    }[season];
+    const pathCol = season === "winter"
+      ? (tod === "night" ? "#7186a6" : "#d5e1ee")
+      : (tod === "night" ? "#382e2a" : "#dbb881");
+
+    ctx.fillStyle = turf; ctx.fillRect(0, 29, W, 17);
+    ctx.fillStyle = pathCol; ctx.fillRect(0, 36, W, 6);
+
+    ctx.fillStyle = "#5c3927"; ctx.fillRect(49, 16, 3, 5);
+    if (tod !== "day" || season === "winter") {
+      ctx.fillStyle = "rgba(255,255,255,0.55)";
+      ctx.fillRect(50, 12 - (Math.floor(scenicTick / 4) % 3), 2, 2);
+    }
+    ctx.fillStyle = season === "winter" ? "#f4f8fc" : "#9c3d2c";
+    for (let r = 0; r < 5; r++) ctx.fillRect(34 - r, 18 + r, 16 + r * 2, 1);
+    ctx.fillStyle = "#7c482b"; ctx.fillRect(32, 23, 20, 9);
+    ctx.fillStyle = "#4d2b1a"; ctx.fillRect(40, 26, 4, 6);
+    ctx.fillStyle = tod === "day" ? "#9ad0ec" : "#ffd66b";
+    ctx.fillRect(34, 25, 4, 4); ctx.fillRect(46, 25, 4, 4);
+
+    ctx.fillStyle = "#8a5636";
+    for (let fx = 56; fx <= 76; fx += 5) ctx.fillRect(fx, 28, 2, 4);
+    ctx.fillRect(55, 29, 23, 1);
+
+    const foliage = { spring: "#eb8ca8", summer: "#377d43", fall: "#d9622b", winter: "#dfeaf5" }[season];
+    const shade = { spring: "#c96a88", summer: "#285c31", fall: "#ab461b", winter: "#b8cadc" }[season];
+    [14, 114, 152, 224, 254, 306].forEach((tx) => {
+      ctx.fillStyle = "#593522"; ctx.fillRect(tx + 4, 26, 2, 6);
+      ctx.fillStyle = tod === "night" ? "#233742" : foliage;
+      ctx.fillRect(tx + 1, 19, 8, 7); ctx.fillRect(tx + 2, 17, 6, 2);
+      ctx.fillStyle = tod === "night" ? "#192833" : shade;
+      ctx.fillRect(tx + 1, 24, 8, 2);
+    });
+
+    const vx = (82 + Math.floor(scenicTick * 0.65)) % 210 + 60;
+    const bob = Math.floor(scenicTick / 5) % 2;
+    ctx.fillStyle = pal.hair; ctx.fillRect(vx, 30 + bob, 4, 3);
+    ctx.fillStyle = pal.skin; ctx.fillRect(vx, 33 + bob, 4, 2);
+    ctx.fillStyle = pal.shirt; ctx.fillRect(vx, 35 + bob, 4, 3);
+    ctx.fillStyle = "#2b232d"; ctx.fillRect(vx, 38, 1, 2); ctx.fillRect(vx + 3, 38, 1, 2);
+  }
+
+  setInterval(() => {
+    if (!byId("scenicCanvas")) return;
+    scenicTick = (scenicTick + 1) % 2400;
+    drawScenicBanner(state.activeCharKey);
+  }, 160);
+
+  // --------------------------------------------------------------------------
+  // Component Renderers
+  // --------------------------------------------------------------------------
+  function portraitImgHtml(charKey, name) {
+    const p = portraits[charKey];
+    if (p && p.src) {
+      return '<img src="' + esc(p.src) + '" class="pixel" alt="' + esc(p.alt || name) + '" loading="lazy">';
+    }
+    return '<span style="font-weight:600;color:var(--accent)">' + esc((name || "?").slice(0, 1)) + '</span>';
+  }
+
+  function extractStageBadge(ev) {
+    if (ev.hearts) return { text: "♥ " + ev.hearts + " 心", quest: false };
+    if (ev.stage) return { text: ev.stage, quest: !ev.stage.includes("心") };
+    const m = ev.title.match(/^((?:集体)?[零一二三四五六七八九十\d]+\s*心(?:后)?|婚后十四心|婚礼)/);
+    if (m) return { text: "♥ " + m[1].replace(/\s+/g, " "), quest: false };
+    const kindMap = { mail: "✉️ 来信", order: "📋 特别订单", route: "🧭 路线指引", guide: "📖 攻略", unlock: "🔓 解锁", marker: "📌 进度节点" };
+    return { text: kindMap[ev.kind] || "剧情", quest: ev.kind !== "event" };
+  }
+
+  function variantTimeLabel(ev, variantId, fallbackIdx) {
+    const v = (ev.variants || []).find((x) => x.id === variantId);
+    if (v && v.facts) {
+      const tf = v.facts.find((f) => /^(?:时间\s*)?\d{1,2}:\d{2}[–-]\d{1,2}:\d{2}/.test(f));
+      if (tf) return tf.replace(/^时间\s*/, "");
+    }
+    return "画面 " + (fallbackIdx + 1);
+  }
+
+  function renderStoryCard(ev, contextChar, showOwnerPrefix) {
+    const eKey = pid(ev);
+    const activeStep = (state.focusEventKey === eKey && state.focusStep) ? state.focusStep : "";
+    const diag = state.saveOpen ? diagnoseEvent(ev, contextChar) : { status: "none", label: "" };
+    const isSeen = diag.status === "seen";
+    const modName = (modsById[ev.mod] && modsById[ev.mod].name) || ev.mod;
+
+    const stampBtn = state.saveOpen
+      ? '<button type="button" class="stamp-btn' + (isSeen ? " recorded" : "") + '" data-toggle-seen="' + esc(eKey) + '">' +
+          (isSeen ? "✓ 已触发" : "○ 标为已看") +
+        '</button>'
+      : "";
+
+    const capsulesHtml = (ev.capsules || []).map((c) =>
+      '<span class="cap ' + esc(c.type || "") + '">' + esc(c.text) + '</span>'
+    ).join("");
+
+    if (ev.kind === "mail" || ev.kind === "marker") {
+      const badgeLabel = ev.kind === "mail" ? "✉️ 来信" : "📌 进度";
+      return (
+        '<article class="mail-strip" id="entry-' + esc(eKey.replace(/[^a-zA-Z0-9_-]/g, "_")) + '">' +
+          '<div class="mail-left">' +
+            '<span class="mail-badge">' + badgeLabel + (showOwnerPrefix ? " · " + esc(modName) : "") + '</span>' +
+            '<span class="mail-title">' + esc(ev.title) + '</span>' +
+            capsulesHtml +
+            '<span class="mail-desc">' + esc(ev.action || ev.when || "") + '</span>' +
+          '</div>' +
+          stampBtn +
+        '</article>'
+      );
+    }
+
+    const matchedPics = matchingMedia(ev, activeStep);
+    let mediaHtml = "";
+    if (matchedPics.length > 0) {
+      const idx = (state.mediaIdx[eKey] || 0) % matchedPics.length;
+      const cur = matchedPics[idx];
+      const blurred = state.blurIds.has(eKey);
+      const sceneTabs = matchedPics.length > 1
+        ? '<div class="scene-tabs">' + matchedPics.map((m, i) =>
+            '<button type="button" class="scene-tab" data-scene-event="' + esc(eKey) + '" data-scene-idx="' + i + '" aria-pressed="' + String(i === idx) + '">' +
+              esc(variantTimeLabel(ev, m.variantId, i)) +
+            '</button>'
+          ).join("") + '</div>'
+        : "";
+      mediaHtml =
+        '<div class="media-box event-cover">' +
+          sceneTabs +
+          '<div class="media-mat">' +
+            '<div class="media-frame' + (blurred ? " spoiler-blur" : "") + (state.crispLock ? " is-crisp" : "") + '">' +
+              '<img class="media-img art-scene" src="' + esc(cur.src) + '" alt="' + esc(cur.alt || ev.title) + '" loading="lazy">' +
+              '<div class="media-overlay-top">' +
+                '<span></span>' +
+                '<button type="button" class="media-chip" data-blur-media="' + esc(eKey) + '">' + (blurred ? "显示画面" : "隐藏剧透") + '</button>' +
+              '</div>' +
+              '<button type="button" class="media-zoom-btn" data-zoom-src="' + esc(cur.src) + '" data-zoom-title="' + esc(ev.title) + '" data-zoom-sub="' + esc(cur.caption || "") + '">查看大图</button>' +
+            '</div>' +
+          '</div>' +
+          '<div style="font-size:11.5px;color:var(--text-muted)">' + esc(cur.caption || "") + '</div>' +
+        '</div>';
+    }
+
+    const badge = extractStageBadge(ev);
+    const diagBanner = (state.saveOpen && state.saveProfile && diag.label)
+      ? '<div class="save-diagnosis ' + diag.status + '">' + esc(diag.label) + '</div>'
+      : "";
+
+    const stepsHtml = (ev.steps && ev.steps.length)
+      ? '<div class="step-list">' + ev.steps.map((st, idx) => {
+          const isTarget = activeStep && st.id === activeStep;
+          return (
+            '<div class="step-card' + (isTarget ? " step-target" : "") + '" data-step="' + esc(st.id || "") + '">' +
+              '<strong>步骤 ' + (idx + 1) + ' · ' + esc(st.label || "") + '</strong>' +
+              (st.when ? '<div style="font-size:12px;color:var(--text-muted)">' + esc(st.when) + '</div>' : '') +
+              '<div style="margin-top:2px">' + esc(st.action || "") + '</div>' +
+            '</div>'
+          );
+        }).join("") + '</div>'
+      : "";
+
+    let choicesHtml = "";
+    const cItems = ev.choiceItems || [];
+    if (cItems.length) {
+      choicesHtml =
+        '<details class="choices-box" open>' +
+          '<summary class="choices-summary">' +
+            '<span>' + esc(ev.choicesHeading || "对话选项与好感变化") + '</span>' +
+            '<span style="font-size:11.5px;color:var(--accent)">收起 / 展开</span>' +
+          '</summary>' +
+          '<div class="choice-list">' +
+            cItems.map((ci) => {
+              const res = ci.result || "";
+              const isPos = /\+[1-9]|开启|解锁|安全线|学会|获得/.test(res);
+              const isNeg = /[−-][1-9]|冷落|逐客/.test(res);
+              const dCls = isPos ? "delta-pos" : (isNeg ? "delta-neg" : "delta-neu");
+              return (
+                '<div class="choice-row">' +
+                  '<span>' + esc(ci.label) + '</span>' +
+                  '<span class="delta-badge ' + dCls + '">' + esc(res) + '</span>' +
+                '</div>'
+              );
+            }).join("") +
+          '</div>' +
+        '</details>';
+    } else if (ev.choices && ev.choices.length) {
+      choicesHtml =
+        '<details class="choices-box" open>' +
+          '<summary class="choices-summary"><span>选择与结果</span><span style="font-size:11.5px;color:var(--accent)">收起 / 展开</span></summary>' +
+          '<div class="choice-list">' +
+            ev.choices.map((line) => '<div class="choice-row"><span>' + esc(line) + '</span></div>').join("") +
+          '</div>' +
+        '</details>';
+    }
+
+    const recapParas = (ev.recap && ev.recap.length) ? ev.recap : (ev.summary ? [ev.summary] : []);
+    const recapHtml = recapParas.length
+      ? '<details class="clean-details"><summary><span class="chev">▸</span><span>剧情回顾与选择（含剧透）</span></summary>' +
+          '<div class="prov-box">' + recapParas.map((p) => '<p style="margin:0 0 6px">' + esc(p) + '</p>').join("") + '</div>' +
+        '</details>'
+      : '<span></span>';
+
+    const v0 = (ev.variants && ev.variants[0]) || null;
+    const rawIdLabel = v0 ? v0.rawId : ev.id;
+    const provLines = (ev.variants || []).map((v) =>
+      esc(v.asset + " · #" + v.rawId + (v.facts && v.facts.length ? "（" + v.facts.join("；") + "）" : ""))
+    ).join("<br>");
+
+    const statusCls = diag.status === "ready" ? " status-ready" : (diag.status === "seen" ? " status-seen" : "");
+    return (
+      '<article class="story-block' + (mediaHtml ? " has-media-slot" : "") + (badge.quest ? " kind-quest" : "") + statusCls + '">' +
+        '<div>' +
+          diagBanner +
+          '<div class="story-head">' +
+            '<div class="story-title-group">' +
+              '<span class="stage-tag' + (badge.quest ? " quest" : "") + '">' + esc(badge.text) + '</span>' +
+              (showOwnerPrefix ? '<span class="mod-tag">' + esc(modName) + '</span>' : '') +
+              '<h3 class="story-title">' + esc(ev.title) + '</h3>' +
+            '</div>' +
+            stampBtn +
+          '</div>' +
+          (capsulesHtml ? '<div class="capsule-row">' + capsulesHtml + '</div>' : '') +
+          (ev.when && !capsulesHtml ? '<p class="story-when-sub">' + esc(ev.when) + '</p>' : '') +
+          (ev.action ? '<p class="story-guide">' + esc(ev.action) + '</p>' : '') +
+          stepsHtml +
+          choicesHtml +
+          '<div class="story-foot">' +
+            recapHtml +
+            (v0
+              ? '<details class="clean-details"><summary><span class="chev">▸</span><span>事件 ID #' + esc(rawIdLabel) + '</span></summary><div class="prov-box code-token">' + provLines + '</div></details>'
+              : '') +
+          '</div>' +
+        '</div>' +
+        mediaHtml +
+      '</article>'
+    );
+  }
+
+  function getActiveCanonicalPeople() {
+    const groups = new Map();
+    const lim = state.limitMod || state.fromParam;
+    DATA.characters.forEach((c) => {
+      if (!state.selectedMods.has(c.mod)) return;
+      if (lim && lim !== "__npc__" && lim !== "@npc" && c.mod !== lim) return;
+      if (lim === "__npc__" || lim === "@npc") {
+        const m = modsById[c.mod];
+        if (!m || m.kind !== "npc") return;
+      }
+      const canon = canonicalChar(c);
+      const ck = pid(canon);
+      if (!groups.has(ck)) {
+        groups.set(ck, { canon, records: [], modIds: new Set() });
+      }
+      const g = groups.get(ck);
+      g.records.push(c);
+      g.modIds.add(c.mod);
+    });
+    return Array.from(groups.values());
+  }
+
+  function matchesQuery(textBlob, qTokens) {
+    if (!qTokens.length) return true;
+    const low = textBlob.toLowerCase();
+    return qTokens.every((t) => low.includes(t));
+  }
+
+  function getEngineMatches() {
+    if (!searchEngine || !state.query.trim()) return null;
+    return searchEngine.query(state.query.trim(), {
+      activeMods: state.selectedMods,
+      fromFilter: state.limitMod === "__npc__" ? "@npc" : state.limitMod,
+      focusCharacterKey: state.activeCharKey,
+      limit: 60
+    });
+  }
+
+  function renderCharacterDetail(canonKey) {
+    const baseChar = charsByPid[canonKey];
+    if (!baseChar) {
+      state.activeCharKey = "";
+      renderPeopleGrid();
+      return;
+    }
+
+    const memberRecords = DATA.characters.filter((c) => state.selectedMods.has(c.mod) && pid(canonicalChar(c)) === canonKey);
+    const primary = memberRecords[0] || baseChar;
+    const charEvents = DATA.events.filter((ev) => {
+      if (!eventActive(ev)) return false;
+      return (ev.people || []).some((p) => {
+        const pk = p.includes(":") ? p : ev.mod + ":" + p;
+        const cObj = charsByPid[pk];
+        return cObj && pid(canonicalChar(cObj)) === canonKey;
+      });
+    });
+
+    charEvents.sort((a, b) => {
+      const ha = Number(a.reqPoints || (a.hearts ? a.hearts * 250 : 99999));
+      const hb = Number(b.reqPoints || (b.hearts ? b.hearts * 250 : 99999));
+      if (ha !== hb) return ha - hb;
+      return 0;
+    });
+
+    const mediaEventCount = STAGE >= 2 ? charEvents.filter((ev) => matchingMedia(ev).length > 0).length : 0;
+    const eng = getEngineMatches();
+    const qTokens = state.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const filteredEvents = charEvents.filter((ev) => {
+      if (state.charStreamFilter === "heart" && (ev.kind === "mail" || ev.kind === "marker")) return false;
+      if (state.charStreamFilter === "mail" && ev.kind !== "mail") return false;
+      if (state.charStreamFilter === "media" && matchingMedia(ev).length === 0) return false;
+      if (state.saveOpen && state.saveProfile && state.saveFilter !== "all") {
+        if (diagnoseEvent(ev, primary).status !== state.saveFilter) return false;
+      }
+      if (!qTokens.length) return true;
+      if (eng && eng.eventKeys.size > 0) return eng.eventKeys.has(pid(ev));
+      const blob = [ev.title, ev.when, ev.action, ...(ev.aliases || []), ...((ev.capsules || []).map((x) => x.text)), ...((ev.variants || []).map((v) => v.rawId))].join(" ");
+      return matchesQuery(blob, qTokens);
+    });
+
+    const modBadges = Array.from(new Set([primary.mod, ...charEvents.map((e) => e.mod)]))
+      .map((mid) => '<span class="mod-tag">' + esc((modsById[mid] && modsById[mid].name) || mid) + '</span>')
+      .join("");
+
+    const gifts = primary.lovedGifts || baseChar.lovedGifts || [];
+    const birthday = primary.birthday || baseChar.birthday || "";
+    const home = primary.home || baseChar.home || "";
+    const bio = primary.bio || baseChar.bio || "";
+    const enName = primary.english || baseChar.english || "";
+
+    let saveHeartHtml = "";
+    if (state.saveOpen && state.saveProfile) {
+      const pts = getNpcPoints(primary.npcKey || primary.id);
+      const hCount = Math.min(14, Math.floor(pts / 250));
+      const fullH = "♥".repeat(Math.min(10, hCount));
+      const emptyH = "♡".repeat(Math.max(0, 10 - Math.min(10, hCount)));
+      saveHeartHtml = '<div class="char-save-meter"><span style="letter-spacing:1px">' + fullH + emptyH + '</span><span>' + hCount + ' 心（' + pts + ' 点）</span></div>';
+    }
+
+    const heroPhoto = getCharacterHeroPhoto(canonKey);
+    const heroPhotoHtml = heroPhoto
+      ? '<div class="hero-real-photo">' +
+          '<div class="media-mat">' +
+            '<div class="media-frame' + (state.crispLock ? " is-crisp" : "") + '">' +
+              '<img class="media-img" src="' + esc(heroPhoto.src) + '" alt="' + esc(heroPhoto.alt || primary.name) + '" loading="lazy">' +
+              '<button type="button" class="media-zoom-btn" data-zoom-src="' + esc(heroPhoto.src) + '" data-zoom-title="' + esc(primary.name + " · " + heroPhoto.tag) + '" data-zoom-sub="' + esc(heroPhoto.caption) + '">查看大图</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="hero-photo-tag"><span>📷 ' + esc(heroPhoto.tag) + '</span></div>' +
+        '</div>'
+      : "";
+
+    const seasons = [["spring", "春"], ["summer", "夏"], ["fall", "秋"], ["winter", "冬"]];
+    const tods = [["day", "昼"], ["dusk", "昏"], ["night", "夜"]];
+    const multiSource = new Set(charEvents.map((e) => e.mod)).size > 1;
+    const bookHash = buildHashString({ activeCharKey: "", focusEventKey: "", focusStep: "" });
+
+    byId("scope-head").hidden = true;
+    byId("results").innerHTML =
+      '<section class="hero-card">' +
+        '<div class="scenic-strip">' +
+          '<canvas id="scenicCanvas" class="scenic-canvas pixel" width="336" height="46"></canvas>' +
+          '<button type="button" class="scenic-back-btn" id="btnBackToGrid">← 返回角色列表</button>' +
+          '<div class="scenic-controls">' +
+            '<div class="scenic-pill-group">' +
+              seasons.map((s) => '<button type="button" class="scenic-btn' + (state.scenicSeason === s[0] ? " active" : "") + '" data-scenic-season="' + s[0] + '">' + s[1] + '</button>').join("") +
+            '</div>' +
+            '<div class="scenic-pill-group">' +
+              tods.map((t) => '<button type="button" class="scenic-btn' + (state.scenicTod === t[0] ? " active" : "") + '" data-scenic-tod="' + t[0] + '">' + t[1] + '</button>').join("") +
+            '</div>' +
+          '</div>' +
+          '<div class="scenic-caption">' + esc(home || (modsById[primary.mod] && modsById[primary.mod].name) || "星露谷") + '</div>' +
+        '</div>' +
+        '<div class="profile-body">' +
+          '<div class="hero-portrait-frame">' + portraitImgHtml(pid(primary), primary.name) + '</div>' +
+          '<div class="profile-info">' +
+            '<div class="profile-title-row">' +
+              '<div style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap">' +
+                '<h1 class="profile-name">' + esc(primary.name) + '</h1>' +
+                (enName && enName !== primary.name ? '<span class="person-en" style="font-size:14px">' + esc(enName) + '</span>' : '') +
+                modBadges +
+              '</div>' +
+              saveHeartHtml +
+            '</div>' +
+            (bio ? '<p class="profile-bio">' + esc(bio) + '</p>' : '') +
+            '<div class="profile-facts">' +
+              (birthday ? '<span>🎂 生日：' + esc(birthday) + '</span>' : '') +
+              (home ? '<span>🏠 住处：' + esc(home) + '</span>' : '') +
+              (gifts.length
+                ? '<span style="display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap">🎁 最爱礼物：' +
+                    gifts.map((g) => '<span class="gift-chip">' + esc(g) + '</span>').join("") +
+                  '</span>'
+                : '') +
+              (canonKey === "vanilla:Leah" ? '<a href="albums/vanilla/leah.html' + esc(bookHash) + '" style="font-size:12px">打开双页手账珍藏版 ›</a>' : '') +
+            '</div>' +
+          '</div>' +
+          heroPhotoHtml +
+        '</div>' +
+      '</section>' +
+
+      '<div class="stream-toolbar">' +
+        '<div class="stream-tabs">' +
+          '<button type="button" class="filter-pill' + (state.charStreamFilter === "all" ? " active" : "") + '" data-cfilter="all">全部剧情</button>' +
+          '<button type="button" class="filter-pill' + (state.charStreamFilter === "heart" ? " active" : "") + '" data-cfilter="heart">主线与红心</button>' +
+          '<button type="button" class="filter-pill' + (state.charStreamFilter === "mail" ? " active" : "") + '" data-cfilter="mail">信件与通知</button>' +
+          (STAGE >= 2 && mediaEventCount > 0 ? '<button type="button" class="filter-pill' + (state.charStreamFilter === "media" ? " active" : "") + '" data-cfilter="media">📷 仅看有实拍</button>' : '') +
+        '</div>' +
+      '</div>' +
+
+      '<div class="story-stream">' +
+        (filteredEvents.length
+          ? filteredEvents.map((ev) => renderStoryCard(ev, primary, multiSource)).join("")
+          : '<div class="story-block">当前筛选条件下暂无匹配的剧情条目。</div>') +
+      '</div>';
+
+    drawScenicBanner(canonKey);
+    const backBtn = byId("btnBackToGrid");
+    if (backBtn) {
+      backBtn.addEventListener("click", () => {
+        state.activeCharKey = "";
+        writeHash(false);
+        render();
+      });
+    }
+  }
+
+  function renderPeopleGrid() {
+    const eng = getEngineMatches();
+    const qTokens = state.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const people = getActiveCanonicalPeople().filter((g) => {
+      if (!qTokens.length) return true;
+      const ck = pid(g.canon);
+      if (eng && (eng.canonicalCharKeys.size > 0 || eng.eventKeys.size > 0)) {
+        if (eng.canonicalCharKeys.has(ck)) return true;
+      }
+      const c = g.canon;
+      const blob = [c.name, c.english, ...(c.aliases || []), c.home, c.birthday, ...(c.lovedGifts || [])].join(" ");
+      return matchesQuery(blob, qTokens);
+    });
+
+    byId("scope-head").hidden = false;
+    byId("title").textContent = "村民与角色攻略";
+    byId("stats").textContent = state.query.trim() ? "点击角色查看完整触发路线与对话选项" : "选择角色查看按心数排列的剧情攻略";
+
+    const byGroup = { base: [], core: [], story: [], npc: [], route: [] };
+    people.forEach((g) => {
+      if (g.canon.isRoute) {
+        byGroup.route.push(g);
+        return;
+      }
+      const m = modsById[g.canon.mod];
+      const k = (m && m.kind) || "npc";
+      (byGroup[k] || byGroup.npc).push(g);
+    });
+
+    const sections = [
+      ["base", "星露谷原版村民"],
+      ["core", "大型扩展村庄居民（SVE ／ 里奇赛德 ／ 东斯卡普 ／ 阳莓村）"],
+      ["npc", "独立角色模组"],
+      ["story", "剧情扩展登场人物"],
+      ["route", "任务与来信专题路线"]
+    ];
+
+    let html = "";
+    sections.forEach(([key, label]) => {
+      const list = byGroup[key];
+      if (!list || !list.length) return;
+      html +=
+        '<section class="section-block">' +
+          '<h2 class="section-heading">' + esc(label) + '</h2>' +
+          '<div class="people-grid">' +
+            list.map((g) => {
+              const c = g.canon;
+              const ck = pid(c);
+              const en = c.english && c.english !== c.name ? c.english : "";
+              const modLabel = Array.from(g.modIds).map((id) => (modsById[id] && modsById[id].name) || id).slice(0, 2).join(" ＋ ");
+              let heartPill = "";
+              if (state.saveOpen && state.saveProfile && !c.isRoute) {
+                const pts = getNpcPoints(c.npcKey || c.id);
+                heartPill = '<span style="color:var(--heart);font-weight:600;font-size:11.5px;margin-left:auto">♥ ' + Math.floor(pts / 250) + '心</span>';
+              }
+              return (
+                '<button type="button" class="person-card" data-open-char="' + esc(ck) + '">' +
+                  '<div class="portrait-well">' + portraitImgHtml(ck, c.name) + '</div>' +
+                  '<div class="person-meta">' +
+                    '<div class="person-title"><span>' + esc(c.name) + '</span>' +
+                      (en ? '<span class="person-en">' + esc(en) + '</span>' : '') +
+                      heartPill +
+                    '</div>' +
+                    '<div class="person-sub">' + esc(modLabel + (c.birthday ? " · " + c.birthday : "")) + '</div>' +
+                  '</div>' +
+                '</button>'
+              );
+            }).join("") +
+          '</div>' +
+        '</section>';
+    });
+
+    byId("results").innerHTML = html || '<div class="story-block">没有找到匹配的角色，请尝试清空搜索词或勾选对应模组。</div>';
+  }
+
+  function renderStoriesView() {
+    byId("scope-head").hidden = false;
+    byId("title").textContent = state.focusEventKey ? "指定剧情详情" : "全部剧情检索";
+    byId("stats").textContent = "支持按人物、物品（如甜豌豆）、天气、地点或事件编号检索";
+
+    const eng = getEngineMatches();
+    const qTokens = state.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const list = DATA.events.filter((ev) => {
+      if (state.focusEventKey) return pid(ev) === state.focusEventKey;
+      if (!eventActive(ev)) return false;
+      if (STAGE >= 2 && state.storiesOnlyMedia && matchingMedia(ev).length === 0) return false;
+      if (state.saveOpen && state.saveProfile && state.saveFilter !== "all") {
+        if (diagnoseEvent(ev, null).status !== state.saveFilter) return false;
+      }
+      if (!qTokens.length) return true;
+      if (eng && (!eng.empty)) {
+        if (eng.eventKeys.size > 0) return eng.eventKeys.has(pid(ev));
+      }
+      const castNames = (ev.people || []).map((p) => {
+        const pk = p.includes(":") ? p : ev.mod + ":" + p;
+        return charsByPid[pk] ? charsByPid[pk].name + " " + (charsByPid[pk].english || "") : p;
+      }).join(" ");
+      const blob = [ev.title, ev.when, ev.action, castNames, ...(ev.aliases || []), ...((ev.capsules || []).map((c) => c.text)), ...((ev.variants || []).map((v) => v.rawId + " " + (v.facts || []).join(" ")))].join(" ");
+      return matchesQuery(blob, qTokens);
+    });
+
+    const capped = list.slice(0, 80);
+    const clearFocusBtn = state.focusEventKey
+      ? '<div style="margin-bottom:10px"><button type="button" class="btn-sm" id="btnClearFocus">← 查看当前组合全部剧情</button></div>'
+      : '';
+
+    const stage2FilterBar = (STAGE >= 2 && !state.focusEventKey)
+      ? '<div class="stream-toolbar">' +
+          '<div class="stream-tabs">' +
+            '<button type="button" class="filter-pill' + (!state.storiesOnlyMedia ? " active" : "") + '" data-smedia="0">全部剧情</button>' +
+            '<button type="button" class="filter-pill' + (state.storiesOnlyMedia ? " active" : "") + '" data-smedia="1">📷 仅看已配实拍</button>' +
+          '</div>' +
+        '</div>'
+      : '';
+
+    byId("results").innerHTML =
+      clearFocusBtn +
+      stage2FilterBar +
+      '<div class="story-stream">' +
+        (capped.length
+          ? capped.map((ev) => renderStoryCard(ev, null, true)).join("")
+          : '<div class="story-block">未找到符合筛选条件的剧情记录。</div>') +
+      '</div>';
+
+    if (state.focusStep) {
+      const targetEl = document.querySelector("#results .step-target");
+      if (targetEl && targetEl.scrollIntoView) {
+        targetEl.scrollIntoView({ block: "nearest" });
       }
     }
-  }
-  document.title=(detail?.querySelector('h2')?.textContent||cols[state.tab])+' · 星露谷画廊 Wiki';
-  by('announce').textContent=message||document.title+'，'+count+' 条。';
-  if(state.which==='event'&&state.step){
-    const stepBox=target.querySelector('[data-step="'+CSS.escape(state.step)+'"]');
-    if(stepBox){stepBox.scrollIntoView({block:'nearest'});return}
-  }
-  if(options.focus){
-    target.focus({preventScroll:true});
-    const rect=by('catalogue').getBoundingClientRect();
-    if(rect.top<0||rect.top>innerHeight*.35)by('catalogue').scrollIntoView({block:'start'});
-  }
-}
-function render(options={}){
-  const old=state;state=getState();
-  const newPacks=!old||!same(old.s,state.s);
-  if(newPacks)view=derive();
-  if(options.packs||newPacks){
-    renderPicker();fillSelect();by('albums-index').href=albumHref(null);
-    by('count').textContent='本体 ＋ '+(state.s.size-1)+' 项';
-    const preset=presets.findIndex(x=>same(x[2],state.s));
-    const label=preset>=0?presets[preset][0]:installedReady&&same(installed,state.s)?'隔离安装':'自选 · '+(state.s.size-1)+' 项';
-    by('title').textContent=label+'图鉴';
-    by('stats').textContent=view.list.filter(r=>!r.c.isRoute).length+' 位角色 · '+view.evs.length+' 篇 · '+view.placements+' 条地图候选';
-    for(const [i,b] of Array.from(by('presets').children).entries())b.setAttribute('aria-pressed',String(i===preset));
-  }
-  const note=by('notice');
-  if(!message&&state.tab==='mods'&&!state.which&&same(state.s,all)&&data.mods.some(m=>m.supersededBy))message='默认组合不包含旧版贾斯珀和阿伊莎 alpha。可从自选模组分别查看。';
-  note.textContent=message;note.hidden=!message;
-  by('pickernote').textContent=message;by('pickernote').hidden=!message;
-  if(by('search').value!==state.q)by('search').value=state.q;
-  by('limit').value=state.from;
-  const list=filtered();
-  for(const [k,name] of Object.entries(cols)){
-    const el=by('tab-'+k);
-    const n=k==='people'?list.people.filter(r=>!r.c.isRoute).length:list[k].length;
-    const routes=k==='people'?list.people.length-n:0;
-    const total=routes?n+' ＋ '+routes+' 路线':String(n);
-    el.querySelector('small').textContent=total;
-    if(state.tab===k)el.setAttribute('aria-current','page');else el.removeAttribute('aria-current');
-  }
-    renderResults(list,options);message='';
-    if(!suggestSuppress)updateSuggest();
-  }
-let imeComposing=false,suggestSuppress=false;
-const suggestEl=by('search-suggest'),searchInput=by('search');
-function suggestHref(hit){
-  const u=new URLSearchParams();
-  u.set('mods',data.mods.map(m=>m.id).filter(k=>state.s.has(k)).join(','));
-  if(state.from)u.set('from',state.from);
-  if(hit.type==='character'){
-    const c=people.get(hit.key);
-    if(c?.album)return albumHref(c);
-    u.set('t','people');u.set('person',hit.canonicalKey);
-  }else if(hit.type==='mod'){
-    u.set('t','mods');u.set('mod',hit.key);
-  }else{
-    u.set('t','stories');u.set('event',hit.eventKey);
-    if(hit.stepId)u.set('step',hit.stepId);
-  }
-  return '#'+u.toString();
-}
-function activateSuggestHit(hit){
-  if(!hit)return;
-  if(suggestEl)suggestEl.hidden=true;
-  if(hit.type==='character'){
-    const c=people.get(hit.key);
-    if(c?.albumEdition==='dual-page-v1'){
-      savePortalReturn(hit.canonicalKey);
-      location.href=albumHref(c);
-      return;
+
+    const cf = byId("btnClearFocus");
+    if (cf) {
+      cf.addEventListener("click", () => {
+        state.focusEventKey = "";
+        state.focusStep = "";
+        writeHash(false);
+        render();
+      });
     }
-    apply({tab:'people',which:'person',key:hit.canonicalKey,step:'',page:1},{focus:true});
-  }else if(hit.type==='mod'){
-    apply({tab:'mods',which:'mod',key:hit.key,step:'',page:1},{focus:true});
-  }else{
-    apply({tab:'stories',which:'event',key:hit.eventKey,step:hit.stepId||'',page:1},{focus:true});
   }
-}
-function updateSuggest(){
-  if(!suggestEl||!searchInput||!searchEngine)return;
-  if(!document.activeElement?.closest?.('.search')){suggestEl.hidden=true;return}
-  const raw=searchInput.value.trim();
-  if(!raw){suggestEl.hidden=true;suggestEl.replaceChildren();return}
-  const res=searchEngine.query(raw,{activeMods:state.s,fromFilter:state.from,limit:10});
-  suggestEl.replaceChildren();
-  suggestEl._hits=res.hits;
-  if(!res.hits.length){
-    suggestEl.append(div('suggest-empty','当前组合内无匹配项'));
-    suggestEl.hidden=false;
-    return;
+
+  function renderCompareView() {
+    byId("scope-head").hidden = false;
+    byId("title").textContent = "多模组同地图事件兼容对照";
+    byId("stats").textContent = "同一地点与相同事件编号在多个已选模组中的兼容与改写说明";
+
+    const qTokens = state.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const buckets = new Map();
+    DATA.events.forEach((ev) => {
+      if (!eventActive(ev)) return;
+      (ev.variants || []).forEach((v) => {
+        const normAsset = String(v.asset || "").toLowerCase().replace(/^data\/events\//, "");
+        const k = normAsset + "::" + v.rawId;
+        if (!buckets.has(k)) buckets.set(k, { asset: v.asset, rawId: v.rawId, mods: new Set(), entries: [] });
+        const b = buckets.get(k);
+        b.mods.add(ev.mod);
+        b.entries.push({ ev, v });
+      });
+    });
+
+    const multi = Array.from(buckets.values()).filter((b) => {
+      if (b.mods.size < 2) return false;
+      if (!qTokens.length) return true;
+      const blob = [b.asset, b.rawId, ...b.entries.map((x) => x.ev.title + " " + x.ev.action)].join(" ");
+      return matchesQuery(blob, qTokens);
+    });
+
+    byId("results").innerHTML =
+      '<div class="story-stream">' +
+        (multi.length
+          ? multi.map((b) => {
+              const packNames = Array.from(b.mods).map((m) => (modsById[m] && modsById[m].name) || m).join(" ＋ ");
+              const rowsHtml = b.entries.map(({ ev, v }) => {
+                const mName = (modsById[ev.mod] && modsById[ev.mod].name) || ev.mod;
+                const opMap = { set: "新增或重定义剧情", load: "载入基础剧本", delete: "满足条件时移除原事件", fields: "局部修改台词或站位字段" };
+                return (
+                  '<div class="step-card">' +
+                    '<strong>' + esc(mName + " · " + ev.title) + '</strong> ' +
+                    '<span class="mod-tag">' + esc(opMap[v.op] || "事件候选") + '</span>' +
+                    '<div style="margin-top:4px;font-size:13px">' + esc(ev.action || "") + '</div>' +
+                    (v.facts && v.facts.length ? '<div style="margin-top:3px;font-size:12px;color:var(--text-muted)">条件：' + esc(v.facts.join(" · ")) + '</div>' : '') +
+                  '</div>'
+                );
+              }).join("");
+
+              return (
+                '<article class="story-block kind-quest">' +
+                  '<div>' +
+                    '<div class="story-head">' +
+                      '<div class="story-title-group">' +
+                        '<span class="stage-tag quest">' + esc(packNames) + '</span>' +
+                        '<h3 class="story-title">事件 #' + esc(b.rawId) + '（' + esc(b.asset.replace(/^Data\/Events\//i, "")) + '）</h3>' +
+                      '</div>' +
+                    '</div>' +
+                    '<p class="story-when-sub">以下各模组版本均为可能生效的候选分支，游戏内按 Content Patcher 加载与补丁条件决定最终触发版本：</p>' +
+                    '<div class="step-list">' + rowsHtml + '</div>' +
+                  '</div>' +
+                '</article>'
+              );
+            }).join("")
+          : '<div class="story-block">当前已选模组组合下没有同编号跨模组改写（可在左侧「模组筛选」勾选扩展模组后查看）。</div>') +
+      '</div>';
   }
-  res.hits.forEach((hit,i)=>{
-    const kind=hit.type==='step'?'步骤':hit.type==='character'?'角色':hit.type==='mod'?'模组':'剧情';
-    const a=node('a','suggest-hit',
-      span('suggest-kind kind-'+hit.type,kind),
-      span('suggest-body',node('strong','',hit.fullTitle||hit.title),node('small','',hit.subtitle)));
-    a.href=suggestHref(hit);
-    a.dataset.hitIdx=String(i);
-    suggestEl.append(a);
-  });
-  suggestEl.hidden=false;
-}
-if(installedReady){
-  const btn=button('按隔离安装记录筛选 · '+(installed.size-1)+' 项',()=>{
-    by('findmod').value='';
-    switchPacks(installed,'只显示隔离配置内有本机版本记录的常规项目，不含手动测试版。这不是游戏触发记录。')
-  },'pill installed-only',{id:'select-installed'});
-  by('pickernote').before(btn);
-}
-by('findmod').addEventListener('input',renderPicker);
-searchInput.addEventListener('compositionstart',()=>{imeComposing=true});
-searchInput.addEventListener('compositionend',ev=>{
-  imeComposing=false;
-  apply({q:ev.target.value,which:'',key:'',step:'',page:1},{replace:true});
-  updateSuggest();
-});
-searchInput.addEventListener('input',ev=>{
-  if(imeComposing||ev.isComposing)return;
-  apply({q:ev.target.value,which:'',key:'',step:'',page:1},{replace:true});
-  updateSuggest();
-});
-searchInput.addEventListener('focus',()=>{if(!suggestSuppress)updateSuggest()});
-searchInput.addEventListener('click',()=>{if(!imeComposing)updateSuggest()});
-if(suggestEl){
-  suggestEl.addEventListener('click',ev=>{
-    const a=ev.target.closest('a.suggest-hit');
-    if(!a)return;
-    const hit=suggestEl._hits?.[Number(a.dataset.hitIdx)];
-    if(hit){ev.preventDefault();activateSuggestHit(hit)}
-  });
-}
-by('limit').addEventListener('change',ev=>apply({from:ev.target.value,which:'',key:'',step:'',page:1}));
-document.addEventListener('click',ev=>{
-  if(suggestEl&&!suggestEl.hidden&&!ev.target.closest('.search'))suggestEl.hidden=true;
-});
-document.addEventListener('focusin',ev=>{
-  if(suggestEl&&!suggestEl.hidden&&!ev.target.closest('.search'))suggestEl.hidden=true;
-});
-addEventListener('keydown',ev=>{
-  if(ev.defaultPrevented||imeComposing||ev.isComposing)return;
-  if(ev.key==='Escape'){
-    if(suggestEl&&!suggestEl.hidden){
-      ev.preventDefault();
-      suggestEl.hidden=true;
-      suggestSuppress=true;
-      searchInput.focus({preventScroll:true});
-      suggestSuppress=false;
-      return;
-    }
-    if(state.which){ev.preventDefault();back();return}
-    if(document.activeElement===searchInput&&searchInput.value){
-      ev.preventDefault();
-      apply({q:'',which:'',key:'',step:'',page:1},{replace:true});
-    }
-    return;
+
+  function renderModsView() {
+    byId("scope-head").hidden = false;
+    byId("title").textContent = "已收录模组说明";
+    byId("stats").textContent = "在左侧「模组筛选」可全选、反选或点「仅看」单独聚焦某一资料包";
+
+    const lim = state.limitMod || state.fromParam;
+    const activeList = DATA.mods.filter((m) => {
+      if (!state.selectedMods.has(m.id)) return false;
+      if (lim && lim !== "__npc__" && lim !== "@npc" && m.id !== lim) return false;
+      if ((lim === "__npc__" || lim === "@npc") && m.kind !== "npc") return false;
+      return true;
+    });
+
+    byId("results").innerHTML =
+      '<div class="story-stream">' +
+        activeList.map((m) => {
+          const reqs = (m.requires || []).map((r) => (modsById[r] && modsById[r].name) || r).join("、");
+          return (
+            '<article class="story-block kind-quest">' +
+              '<div>' +
+                '<div class="story-head">' +
+                  '<div class="story-title-group">' +
+                    '<span class="stage-tag quest">' + esc(KIND_NAMES[m.kind] || "模组") + '</span>' +
+                    '<h2 class="story-title">' + esc(m.name) + '</h2>' +
+                    (m.version ? '<span class="person-en">v' + esc(m.version) + '</span>' : '') +
+                  '</div>' +
+                  (m.statusTag ? '<span class="mod-tag">' + esc(m.statusTag) + '</span>' : '') +
+                '</div>' +
+                (m.installedVersion && m.installedVersion !== m.version ? '<p class="story-when-sub">核对版本：' + esc(m.installedVersion) + '</p>' : '') +
+                (m.summary ? '<p class="story-guide">' + esc(m.summary) + '</p>' : '') +
+                (reqs ? '<p class="story-when-sub">前置依赖模组：' + esc(reqs) + '</p>' : '') +
+                '<div style="display:flex;gap:12px;flex-wrap:wrap;font-size:12.5px">' +
+                  '<button type="button" class="btn-sm" data-filter-mod="' + esc(m.id) + '">仅看本模组剧情 ›</button>' +
+                  (m.url ? '<a href="' + esc(m.url) + '" target="_blank" rel="noopener noreferrer" style="align-self:center">前往模组发布页 ↗</a>' : '') +
+                '</div>' +
+              '</div>' +
+            '</article>'
+          );
+        }).join("") +
+      '</div>';
   }
-  if(ev.ctrlKey||ev.altKey||ev.metaKey)return;
-  if(suggestEl&&!suggestEl.hidden&&ev.target.closest?.('.search')){
-    if(ev.target===searchInput&&ev.key==='Enter'){
-      const first=suggestEl._hits?.[0];
-      if(first){ev.preventDefault();activateSuggestHit(first)}
-      else{ev.preventDefault();suggestEl.hidden=true;listPage('stories')}
-      return;
-    }
-    if(ev.key==='ArrowDown'||ev.key==='ArrowUp'){
-      const items=[searchInput,...suggestEl.querySelectorAll('a.suggest-hit')];
-      if(items.length>1){
-        ev.preventDefault();
-        const idx=Math.max(0,items.indexOf(ev.target));
-        items[(idx+(ev.key==='ArrowDown'?1:-1)+items.length)%items.length].focus();
+
+  // --------------------------------------------------------------------------
+  // Controls & Sidebar Sync
+  // --------------------------------------------------------------------------
+  function renderControls() {
+    document.documentElement.setAttribute("data-theme", state.theme);
+    const themeBtn = byId("btnThemeToggle");
+    const nextLabel = state.theme === "light" ? "切换深色模式" : "切换浅色模式";
+    themeBtn.textContent = state.theme === "light" ? "🌙" : "☀";
+    themeBtn.setAttribute("aria-label", nextLabel);
+    themeBtn.setAttribute("title", nextLabel);
+    byId("btnSaveInspector").classList.toggle("active", state.saveOpen);
+
+    const tabDefs = [
+      ["people", "角色攻略", "tab-people"],
+      ["stories", "全部剧情", "tab-stories"],
+      ["compare", "多模组兼容", "tab-compare"],
+      ["mods", "收录模组", "tab-mods"]
+    ];
+    byId("tabs").innerHTML = tabDefs.map(([key, label, idAttr]) =>
+      '<button type="button" id="' + idAttr + '" class="nav-tab" data-tab="' + key + '"' +
+        (state.tab === key ? ' aria-current="page"' : '') + '><span>' + esc(label) + '</span></button>'
+    ).join("");
+
+    // Single-mod spotlight banner (replaces redundant #limit dropdown)
+    const limBanner = byId("limitBanner");
+    const activeLim = state.limitMod || state.fromParam;
+    if (limBanner) {
+      if (activeLim) {
+        const limName = (activeLim === "__npc__" || activeLim === "@npc")
+          ? "独立角色包"
+          : ((modsById[activeLim] && modsById[activeLim].name) || activeLim);
+        limBanner.hidden = false;
+        limBanner.innerHTML =
+          '<span>仅看：' + esc(limName) + '</span>' +
+          '<button type="button" class="limit-clear-btn" id="btnClearLimit">全部 ×</button>';
+      } else {
+        limBanner.hidden = true;
+        limBanner.innerHTML = "";
       }
-      return;
+    }
+
+    byId("count").textContent = "已选 " + state.selectedMods.size + " 项";
+    const mq = state.modSearch.trim().toLowerCase();
+    const groups = [["base", "本体"], ["core", "大型扩展"], ["story", "剧情与玩法"], ["npc", "独立角色"]];
+    let clHtml = "";
+    groups.forEach(([gk, gLabel]) => {
+      const items = DATA.mods.filter((m) => {
+        if (m.kind !== gk) return false;
+        if (!mq) return true;
+        return [m.name, m.title, m.id, ...(m.aliases || [])].join(" ").toLowerCase().includes(mq);
+      });
+      if (!items.length) return;
+      clHtml += '<div class="mod-group-head">' + esc(gLabel) + '</div>';
+      items.forEach((m) => {
+        const checked = state.selectedMods.has(m.id) ? " checked" : "";
+        const disabled = m.id === "vanilla" ? " disabled" : "";
+        const badge = m.optInOnly ? "（测试版）" : (m.supersededBy ? "（旧独立版）" : "");
+        const isOnly = activeLim === m.id;
+        clHtml +=
+          '<div class="mod-check-item">' +
+            '<label class="mod-check-row" for="pick-' + esc(m.id) + '">' +
+              '<input type="checkbox" id="pick-' + esc(m.id) + '" data-modcheck="' + esc(m.id) + '"' + checked + disabled + '>' +
+              '<span>' + esc(m.name + badge) + '</span>' +
+            '</label>' +
+            '<button type="button" class="mod-only-btn' + (isOnly ? " active" : "") + '" data-only-mod="' + esc(m.id) + '" title="仅查看该资料包内容">' + (isOnly ? "仅看中" : "仅看") + '</button>' +
+          '</div>';
+      });
+    });
+    byId("checklist").innerHTML = clHtml;
+
+    const roster = getActiveCanonicalPeople().filter((g) => !g.canon.isRoute).slice(0, 60);
+    byId("quickRoster").innerHTML = roster.map((g) => {
+      const c = g.canon;
+      const ck = pid(c);
+      const act = state.tab === "people" && state.activeCharKey === ck ? " active" : "";
+      return (
+        '<button type="button" class="quick-char-btn' + act + '" data-open-char="' + esc(ck) + '">' +
+          '<span class="mini-avatar">' + portraitImgHtml(ck, c.name) + '</span>' +
+          '<span style="font-size:13px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+            esc(c.name) + (c.english && c.english !== c.name ? ' <small style="color:var(--text-muted)">' + esc(c.english) + '</small>' : '') +
+          '</span>' +
+        '</button>'
+      );
+    }).join("");
+  }
+
+  function render() {
+    renderControls();
+    renderSavePanel();
+    if (state.tab === "people") {
+      if (state.activeCharKey) renderCharacterDetail(state.activeCharKey);
+      else renderPeopleGrid();
+    } else if (state.tab === "stories") {
+      renderStoriesView();
+    } else if (state.tab === "compare") {
+      renderCompareView();
+    } else {
+      renderModsView();
     }
   }
-  if(ev.target===searchInput&&ev.key==='Enter'){ev.preventDefault();listPage('stories');return}
-  if(['INPUT','SELECT','TEXTAREA'].includes(ev.target.tagName))return;
-  if(ev.key==='/'){ev.preventDefault();searchInput.focus()}
-});
-addEventListener('hashchange',()=>{if(location.hash!=='#results')render()});
-for(const [k,name] of Object.entries(cols))by('tabs').append(button([name,node('small')],()=>listPage(k),'',{id:'tab-'+k}));
-for(const [i,[label,extra,s]] of presets.entries()){
-  const b=button(span('',label,node('small','',extra)),()=>{if(small.matches)by('packs').open=false;switchPacks(s)},'preset',{'aria-label':label});
-  if(i===1&&!mods.has('sve')||i===2&&!mods.has('rsv'))b.disabled=true;
-  by('presets').append(b);
-}
-by('scope').after(div('hint'));
-by('scope').nextElementSibling.id='notice';
-render();
-by('portal').hidden=false;by('static').hidden=true;
-document.querySelector('.skip').addEventListener('click',ev=>{ev.preventDefault();by('results').focus()});
+
+  // --------------------------------------------------------------------------
+  // Event Delegation & Keyboard Shortcuts
+  // --------------------------------------------------------------------------
+  document.addEventListener("click", (e) => {
+    const sugLink = e.target.closest("a.suggest-hit");
+    if (sugLink) {
+      e.preventDefault();
+      activateSuggestLink(sugLink);
+      return;
+    }
+    if (!e.target.closest(".search-wrap")) {
+      hideSuggest();
+    }
+
+    const bulkBtn = e.target.closest("[data-mod-bulk]");
+    if (bulkBtn) {
+      const mode = bulkBtn.getAttribute("data-mod-bulk");
+      if (mode === "all") {
+        state.selectedMods = defaultAllMods();
+        state.limitMod = "";
+        state.fromParam = "";
+      } else if (mode === "vanilla") {
+        state.selectedMods = new Set(["vanilla"]);
+        state.limitMod = "";
+        state.fromParam = "";
+      } else if (mode === "invert") {
+        invertSelectedMods();
+      }
+      writeHash(false);
+      render();
+      return;
+    }
+
+    const onlyBtn = e.target.closest("[data-only-mod]");
+    if (onlyBtn) {
+      const mid = onlyBtn.getAttribute("data-only-mod") || "";
+      if (state.limitMod === mid) {
+        state.limitMod = "";
+        state.fromParam = "";
+      } else {
+        if (!state.selectedMods.has(mid)) addWithDeps(state.selectedMods, mid);
+        state.limitMod = mid;
+        state.fromParam = "";
+      }
+      writeHash(false);
+      render();
+      return;
+    }
+
+    if (e.target.id === "btnClearLimit") {
+      state.limitMod = "";
+      state.fromParam = "";
+      writeHash(false);
+      render();
+      return;
+    }
+
+    const tabBtn = e.target.closest("[data-tab]");
+    if (tabBtn) {
+      state.tab = tabBtn.getAttribute("data-tab");
+      state.focusEventKey = "";
+      state.focusStep = "";
+      if (state.tab !== "people") state.activeCharKey = "";
+      byId("sidebar").classList.remove("open");
+      writeHash(false);
+      render();
+      return;
+    }
+
+    const charBtn = e.target.closest("[data-open-char]");
+    if (charBtn) {
+      state.activeCharKey = charBtn.getAttribute("data-open-char");
+      state.tab = "people";
+      state.focusEventKey = "";
+      state.focusStep = "";
+      state.charStreamFilter = "all";
+      byId("sidebar").classList.remove("open");
+      writeHash(false);
+      render();
+      window.scrollTo(0, 0);
+      return;
+    }
+
+    const fmBtn = e.target.closest("[data-filter-mod]");
+    if (fmBtn) {
+      const mid = fmBtn.getAttribute("data-filter-mod") || "";
+      if (mid && !state.selectedMods.has(mid)) addWithDeps(state.selectedMods, mid);
+      state.limitMod = mid;
+      state.fromParam = "";
+      state.tab = "stories";
+      state.focusEventKey = "";
+      state.focusStep = "";
+      writeHash(false);
+      render();
+      window.scrollTo(0, 0);
+      return;
+    }
+
+    const cfBtn = e.target.closest("[data-cfilter]");
+    if (cfBtn) {
+      state.charStreamFilter = cfBtn.getAttribute("data-cfilter");
+      render();
+      return;
+    }
+
+    const smBtn = e.target.closest("[data-smedia]");
+    if (smBtn) {
+      state.storiesOnlyMedia = smBtn.getAttribute("data-smedia") === "1";
+      render();
+      return;
+    }
+
+    const sfBtn = e.target.closest("[data-sfilter]");
+    if (sfBtn) {
+      state.saveFilter = sfBtn.getAttribute("data-sfilter");
+      render();
+      return;
+    }
+
+    const ssBtn = e.target.closest("[data-scenic-season]");
+    if (ssBtn) {
+      state.scenicSeason = ssBtn.getAttribute("data-scenic-season");
+      render();
+      return;
+    }
+
+    const stBtn = e.target.closest("[data-scenic-tod]");
+    if (stBtn) {
+      state.scenicTod = stBtn.getAttribute("data-scenic-tod");
+      render();
+      return;
+    }
+
+    const seenBtn = e.target.closest("[data-toggle-seen]");
+    if (seenBtn) {
+      const ek = seenBtn.getAttribute("data-toggle-seen");
+      if (state.seenIds.has(ek)) state.seenIds.delete(ek);
+      else state.seenIds.add(ek);
+      persistSeen();
+      render();
+      return;
+    }
+
+    const blurBtn = e.target.closest("[data-blur-media]");
+    if (blurBtn) {
+      const ek = blurBtn.getAttribute("data-blur-media");
+      if (state.blurIds.has(ek)) state.blurIds.delete(ek);
+      else state.blurIds.add(ek);
+      render();
+      return;
+    }
+
+    const sceneTab = e.target.closest("[data-scene-event]");
+    if (sceneTab) {
+      const ek = sceneTab.getAttribute("data-scene-event");
+      state.mediaIdx[ek] = Number(sceneTab.getAttribute("data-scene-idx") || 0);
+      render();
+      return;
+    }
+
+    const zoomBtn = e.target.closest("[data-zoom-src]");
+    if (zoomBtn) {
+      const img = byId("lightboxImg");
+      img.src = zoomBtn.getAttribute("data-zoom-src");
+      img.classList.toggle("is-crisp", state.crispLock);
+      byId("lightboxTitle").textContent = zoomBtn.getAttribute("data-zoom-title") || "";
+      byId("lightboxSub").textContent = zoomBtn.getAttribute("data-zoom-sub") || "";
+      byId("lightboxModal").hidden = false;
+      return;
+    }
+  });
+
+  document.addEventListener("change", (e) => {
+    const chk = e.target.closest("[data-modcheck]");
+    if (chk) {
+      const mid = chk.getAttribute("data-modcheck");
+      const next = new Set(state.selectedMods);
+      if (chk.checked) addWithDeps(next, mid);
+      else removeWithDependents(next, mid);
+      state.selectedMods = next;
+      if (state.limitMod && state.limitMod !== "__npc__" && !state.selectedMods.has(state.limitMod)) {
+        state.limitMod = "";
+      }
+      writeHash(false);
+      render();
+    }
+  });
+
+  const searchInput = byId("search");
+  searchInput.addEventListener("compositionstart", () => { state.isComposing = true; });
+  searchInput.addEventListener("compositionend", (e) => {
+    state.isComposing = false;
+    state.query = e.target.value;
+    writeHash(true);
+    render();
+    updateSuggest();
+  });
+  searchInput.addEventListener("input", (e) => {
+    if (state.isComposing || e.isComposing) return;
+    state.query = e.target.value;
+    writeHash(true);
+    render();
+    updateSuggest();
+  });
+  searchInput.addEventListener("keydown", (e) => {
+    if (state.isComposing) return;
+    const box = byId("search-suggest");
+    if (e.key === "ArrowDown" && box && !box.hidden) {
+      const first = box.querySelector("a.suggest-hit");
+      if (first) { e.preventDefault(); first.focus(); }
+    } else if (e.key === "Enter") {
+      if (box && !box.hidden) {
+        const first = box.querySelector("a.suggest-hit");
+        if (first) { e.preventDefault(); activateSuggestLink(first); return; }
+      }
+      hideSuggest();
+    } else if (e.key === "Escape") {
+      if (box && !box.hidden) { e.stopPropagation(); hideSuggest(); }
+    }
+  });
+
+  byId("search-suggest").addEventListener("keydown", (e) => {
+    const hits = Array.from(document.querySelectorAll("#search-suggest a.suggest-hit"));
+    const idx = hits.indexOf(document.activeElement);
+    if (e.key === "ArrowDown" && idx >= 0 && idx + 1 < hits.length) {
+      e.preventDefault(); hits[idx + 1].focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (idx > 0) hits[idx - 1].focus();
+      else searchInput.focus();
+    } else if (e.key === "Escape") {
+      e.preventDefault(); e.stopPropagation();
+      hideSuggest(); searchInput.focus();
+    }
+  });
+
+  byId("findmod").addEventListener("input", (e) => {
+    state.modSearch = e.target.value;
+    renderControls();
+  });
+
+  byId("btnThemeToggle").addEventListener("click", () => {
+    state.theme = state.theme === "light" ? "dark" : "light";
+    state.scenicTod = state.theme === "dark" ? "night" : "day";
+    try { localStorage.setItem("sgw_theme_v1", state.theme); } catch (e) {}
+    render();
+  });
+
+  byId("btnSaveInspector").addEventListener("click", () => {
+    state.saveOpen = !state.saveOpen;
+    render();
+  });
+
+  byId("btnSidebarToggle").addEventListener("click", () => {
+    byId("sidebar").classList.toggle("open");
+  });
+
+  byId("brandHomeLink").addEventListener("click", (e) => {
+    e.preventDefault();
+    state.activeCharKey = "";
+    state.focusEventKey = "";
+    state.focusStep = "";
+    state.tab = "people";
+    writeHash(false);
+    render();
+  });
+
+  byId("btnCrispLock").addEventListener("click", () => {
+    state.crispLock = !state.crispLock;
+    byId("lightboxImg").classList.toggle("is-crisp", state.crispLock);
+    byId("btnCrispLock").textContent = state.crispLock ? "当前：1:1 硬边缘像素" : "切换 1:1 整数像素锐化";
+    render();
+  });
+
+  byId("btnCloseLightbox").addEventListener("click", () => {
+    byId("lightboxModal").hidden = true;
+  });
+
+  byId("lightboxModal").addEventListener("click", (e) => {
+    if (e.target.id === "lightboxModal") byId("lightboxModal").hidden = true;
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "/" && document.activeElement !== searchInput && document.activeElement !== byId("findmod")) {
+      e.preventDefault();
+      searchInput.focus();
+    } else if (e.key === "Escape") {
+      if (!byId("lightboxModal").hidden) {
+        byId("lightboxModal").hidden = true;
+      } else if (byId("search-suggest") && !byId("search-suggest").hidden) {
+        hideSuggest();
+      }
+    }
+  });
+
+  function onUrlChange() {
+    hideSuggest();
+    readHash();
+    render();
+  }
+  window.addEventListener("popstate", onUrlChange);
+  window.addEventListener("hashchange", onUrlChange);
+
+  byId("static").hidden = true;
+  byId("portal").hidden = false;
+  readHash();
+  render();
 })();

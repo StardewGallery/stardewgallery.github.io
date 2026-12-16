@@ -1,12 +1,12 @@
 星露谷画廊 Wiki · 相册版增补说明
-本图文版保留了下方经典阅读器对原装饰插图的署名与许可说明。
+本私人离线版保留了下方经典阅读器对原装饰插图的署名与许可说明。
 “ZERO”只描述当时的经典版，不涵盖本次另加的人物图与游戏实拍。
 游戏、模组和截图中的内容保留各自权利；此包不声称取得公开授权。配图不是游戏剧情截图，不能证明已自然触发。
-具体图源见站内 media-index.html、各角色相册及图鉴内的模组资料。
+具体图源见 catalog.json 的 visuals 元数据与实拍索引 inputs/history.json。
 这些素材不因下列装饰素材使用 GPLv3 就自动获得相同许可。请勿直接公开发布。
 
 Album edition addendum: the legacy notice below describes the earlier UI.
-The album edition adds artwork and game imagery separately credited
+The private album edition adds artwork and game imagery separately credited
 in the catalog. No rights to redistribute game or mod content are asserted.
 --------------------------------------------------------------------------
 StardewGallery Wiki (星露谷画廊 Wiki) — Asset Attributions & License Notices
